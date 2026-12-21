@@ -816,9 +816,21 @@ export function redactProposalForAi<P extends Proposal>(
       ...(proposal.conflictChoice.chooser ? { chooser: proposal.conflictChoice.chooser } : {}),
     };
   }
+  if (proposal.conflictChoices) {
+    out.conflictChoices = proposal.conflictChoices.map(({ nodeId, choice, fields, chooser }) => ({
+      nodeId,
+      choice,
+      fields,
+      chooser,
+    }));
+  }
   if (proposal.baseFlow !== undefined) {
     out.baseFlow = redactFlowData(proposal.baseFlow, patterns).value;
   }
+  if (proposal.lastLiveFlow !== undefined)
+    out.lastLiveFlow = redactFlowData(proposal.lastLiveFlow, patterns).value;
+  if (proposal.closedFlow !== undefined)
+    out.closedFlow = redactFlowData(proposal.closedFlow, patterns).value;
   if (proposal.rebase) {
     out.rebase = {
       ...proposal.rebase,

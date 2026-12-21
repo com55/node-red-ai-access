@@ -11,7 +11,9 @@ import type { FlowAdapter, FlowNode, FlowTab } from '../runtime/types.js';
 import { conflictFieldValue } from '../storage/field-value.js';
 import { isOpenProposalStatus, type Proposal } from '../storage/proposals.js';
 
+import { isLongTextProperty } from './diff-ui.js';
 import { diffLines, type LineDiffEntry } from './line-diff.js';
+import { changedNodeKeys, isMoveOnly } from './proposal-changes.js';
 import { nodeTypeText } from './proposal-present.js';
 import { nestedLiveTab, type RebaseResult } from './proposal-rebase.js';
 import { rebaseProposal } from './proposal-sync.js';
@@ -35,9 +37,6 @@ const TEXT_PROPERTY_KEYS = new Set([
   'format',
   'syntax',
 ]);
-
-/** Keys ignored in modified-node compares (layout / wiring noise). */
-const IGNORE_COMPARE_KEYS = new Set(['x', 'y', 'w', 'h', 'wires', 'g']);
 
 /** Keys omitted from added/removed property dumps (keep x/y/wires visible). */
 const IGNORE_PRESENCE_KEYS = new Set(['w', 'h', 'g']);
@@ -107,10 +106,20 @@ export interface PresenceNodeDiff {
   properties: PresenceProperty[];
 }
 
+/** Position-only change, kept separate from the property diff. */
+export interface MovedNodeDiff {
+  id: string;
+  type: string;
+  name?: string;
+  before: { x: number | null; y: number | null };
+  after: { x: number | null; y: number | null };
+}
+
 export interface DiffSectionSummary {
   added: number;
   removed: number;
   modified: number;
+  moved: number;
   tabChanges: string[];
   /** Node count in the before snapshot (for delete-ratio warnings). */
   beforeNodeCount: number;
@@ -124,6 +133,7 @@ export interface DiffSections {
   added: PresenceNodeDiff[];
   removed: PresenceNodeDiff[];
   modified: ModifiedNodeDiff[];
+  moved: MovedNodeDiff[];
   /** Soft validation notes (e.g. optional unset config refs). */
   warnings?: { code: string; error: string; [key: string]: unknown }[];
 }
@@ -143,6 +153,8 @@ export interface ProposalDiffResult extends DiffSections {
   compareAgainst: 'base' | 'current';
   /** True when the proposal has no stored baseFlow (legacy). */
   baseSnapshotMissing?: boolean;
+  /** Historical comparison cannot be reconstructed. */
+  historicalStateUnavailable?: boolean;
   /**
    * When pending + baseRevChanged and a base snapshot exists: proposal vs live
    * flow (what would apply / conflict with the current editor state).
@@ -152,7 +164,13 @@ export interface ProposalDiffResult extends DiffSections {
   /** Values for the conflicting paths, using the same redacted view as this diff. */
   conflictValues?: {
     nodeId: string;
-    fields: { field: string; base?: unknown; live?: unknown; proposed?: unknown }[];
+    fields: {
+      field: string;
+      base?: unknown;
+      live?: unknown;
+      proposed?: unknown;
+      lines?: LineDiffEntry[];
+    }[];
   }[];
   /** Live editor values the AI chose to replace, and the reviewed deploy values. */
   aiOverrideValues?: ProposalDiffResult['conflictValues'];
@@ -374,13 +392,9 @@ function toPresenceNode(
   return entry;
 }
 
-function compareNodes(before: FlowNode, after: FlowNode): PropertyChange[] {
-  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+function compareNodes(before: FlowNode, after: FlowNode, keys: string[]): PropertyChange[] {
   const changes: PropertyChange[] = [];
-  for (const key of [...keys].sort()) {
-    if (IGNORE_COMPARE_KEYS.has(key) || key === 'id' || key === 'z') {
-      continue;
-    }
+  for (const key of keys) {
     const left = before[key];
     const right = after[key];
     if (valuesEqual(left, right)) {
@@ -388,7 +402,10 @@ function compareNodes(before: FlowNode, after: FlowNode): PropertyChange[] {
     }
     const leftText = asText(left);
     const rightText = asText(right);
-    if (TEXT_PROPERTY_KEYS.has(key) && (leftText !== null || rightText !== null)) {
+    if (
+      (TEXT_PROPERTY_KEYS.has(key) || isLongTextProperty(key, left, right)) &&
+      (leftText !== null || rightText !== null)
+    ) {
       const beforeText = leftText ?? '';
       const afterText = rightText ?? '';
       changes.push({
@@ -451,36 +468,41 @@ function flowLabelOf(flow: Partial<FlowTab>): string {
 
 export function buildDiffSections(
   afterFlow: Partial<FlowTab>,
-  beforeFlow: Partial<FlowTab>
+  beforeFlow: Partial<FlowTab>,
+  contextFlow?: Partial<FlowTab>
 ): DiffSections {
   const beforeNodes = collectNodes(beforeFlow);
   const afterNodes = collectNodes(afterFlow);
+  const contextNodes = collectNodes(contextFlow ?? {});
+  const beforeTargets = new Map([...contextNodes, ...beforeNodes]);
+  const afterTargets = new Map([...contextNodes, ...afterNodes]);
   const afterLabel = flowLabelOf(afterFlow) || flowLabelOf(beforeFlow);
   const beforeLabel = flowLabelOf(beforeFlow) || flowLabelOf(afterFlow);
 
   const added: PresenceNodeDiff[] = [];
   const removed: PresenceNodeDiff[] = [];
   const modified: ModifiedNodeDiff[] = [];
+  const moved: MovedNodeDiff[] = [];
 
   // Preserve flow/wiring order (nodes array order) — do not sort added by id.
   for (const node of afterFlow.nodes ?? []) {
     if (!beforeNodes.has(node.id)) {
-      added.push(toPresenceNode(node, 'added', afterLabel, afterNodes));
+      added.push(toPresenceNode(node, 'added', afterLabel, afterTargets));
     }
   }
   for (const node of afterFlow.configs ?? []) {
     if (!beforeNodes.has(node.id)) {
-      added.push(toPresenceNode(node, 'added', afterLabel, afterNodes));
+      added.push(toPresenceNode(node, 'added', afterLabel, afterTargets));
     }
   }
   for (const node of beforeFlow.nodes ?? []) {
     if (!afterNodes.has(node.id)) {
-      removed.push(toPresenceNode(node, 'removed', beforeLabel, beforeNodes));
+      removed.push(toPresenceNode(node, 'removed', beforeLabel, beforeTargets));
     }
   }
   for (const node of beforeFlow.configs ?? []) {
     if (!afterNodes.has(node.id)) {
-      removed.push(toPresenceNode(node, 'removed', beforeLabel, beforeNodes));
+      removed.push(toPresenceNode(node, 'removed', beforeLabel, beforeTargets));
     }
   }
   for (const [id, after] of afterNodes) {
@@ -488,7 +510,25 @@ export function buildDiffSections(
     if (!before) {
       continue;
     }
-    const changes = compareNodes(before, after);
+    const keys = changedNodeKeys(before, after);
+    if (isMoveOnly(before, after, keys)) {
+      const name = nodeName(after) ?? nodeName(before);
+      moved.push({
+        id,
+        type: after.type || before.type,
+        ...(name !== undefined ? { name } : {}),
+        before: {
+          x: typeof before.x === 'number' ? before.x : null,
+          y: typeof before.y === 'number' ? before.y : null,
+        },
+        after: {
+          x: typeof after.x === 'number' ? after.x : null,
+          y: typeof after.y === 'number' ? after.y : null,
+        },
+      });
+      continue;
+    }
+    const changes = compareNodes(before, after, keys);
     if (changes.length > 0) {
       const entry: ModifiedNodeDiff = {
         id,
@@ -506,12 +546,14 @@ export function buildDiffSections(
 
   // Modified can stay id-sorted for stable UI; added/removed keep patch order.
   modified.sort((a, b) => a.id.localeCompare(b.id));
+  moved.sort((a, b) => a.id.localeCompare(b.id));
 
   return {
     summary: {
       added: added.length,
       removed: removed.length,
       modified: modified.length,
+      moved: moved.length,
       tabChanges: compareTabMeta(beforeFlow, afterFlow),
       beforeNodeCount: beforeNodes.size,
       afterNodeCount: afterNodes.size,
@@ -525,6 +567,7 @@ export function buildDiffSections(
     added,
     removed,
     modified,
+    moved,
   };
 }
 
@@ -544,7 +587,11 @@ export function buildProposalDiff(
     vsCurrent?: DiffSections;
   } = {}
 ): ProposalDiffResult {
-  const sections = buildDiffSections(proposal.payload.flow, before.flow);
+  const sections = buildDiffSections(
+    proposal.payload.flow,
+    before.flow,
+    isOpenProposalStatus(proposal.status) ? undefined : proposal.closedFlow
+  );
   const currentRev = options.currentRev ?? before.rev;
   const expectedRev = proposal.expectedRev;
   const baseRevChanged =
@@ -584,6 +631,26 @@ export async function computeProposalDiff(
 ): Promise<ProposalDiffResult> {
   const flowId = proposal.payload.flowId;
   const emptyTab: Partial<FlowTab> = { id: flowId, type: 'tab', nodes: [], configs: [] };
+
+  // A decided proposal must never consult the current flow: it may have
+  // changed or disappeared since the decision.
+  if (!isOpenProposalStatus(proposal.status)) {
+    const result = buildProposalDiff(
+      proposal,
+      {
+        rev: proposal.expectedRev,
+        flow: proposal.baseFlow ?? proposal.closedFlow ?? proposal.payload.flow,
+      },
+      {
+        currentRev: proposal.expectedRev,
+        compareAgainst: 'base',
+        baseSnapshotMissing: proposal.baseFlow === undefined,
+        baseRevChanged: false,
+      }
+    );
+    if (!proposal.baseFlow || !proposal.closedFlow) result.historicalStateUnavailable = true;
+    return result;
+  }
 
   let liveRev = proposal.expectedRev;
   let liveFlow: Partial<FlowTab> = emptyTab;
@@ -650,6 +717,30 @@ export async function computeProposalDiff(
           : target(view.payload.flow, c.nodeId),
       })),
     }));
+    // Keep both alternatives available after resolution, including after a reload.
+    // Snapshots stay private; only the same redacted field values as an unresolved
+    // conflict are sent to readers.
+    for (const saved of rawProposal.conflictChoices ??
+      (rawProposal.conflictChoice ? [rawProposal.conflictChoice] : [])) {
+      if (!saved.undo || result.conflictValues.some(c => c.nodeId === saved.nodeId)) continue;
+      const originalBase = ai ? redactFlowData(saved.undo.baseFlow).value : saved.undo.baseFlow;
+      const originalFlow = ai ? redactFlowData(saved.undo.flow).value : saved.undo.flow;
+      result.conflictValues.push({
+        nodeId: saved.nodeId,
+        fields: (saved.fields?.length ? saved.fields : ['']).map(field => ({
+          field,
+          base: field
+            ? conflictFieldValue(target(originalBase, saved.nodeId), field)
+            : target(originalBase, saved.nodeId),
+          live: field
+            ? conflictFieldValue(target(currentTab, saved.nodeId), field)
+            : target(currentTab, saved.nodeId),
+          proposed: field
+            ? conflictFieldValue(target(originalFlow, saved.nodeId), field)
+            : target(originalFlow, saved.nodeId),
+        })),
+      });
+    }
     const deployTab = rebase.merged
       ? ai
         ? redactFlowData(rebase.merged).value
@@ -667,6 +758,15 @@ export async function computeProposalDiff(
           : target(deployTab, c.nodeId),
       })),
     }));
+    // Diff competing, already-redacted values; large inputs use whole-block replacement.
+    for (const entry of result.conflictValues) {
+      for (const field of entry.fields) {
+        if (!isLongTextProperty(field.field, field.live, field.proposed)) continue;
+        const text = (value: unknown) =>
+          typeof value === 'string' ? value : (JSON.stringify(value, null, 2) ?? '(not present)');
+        field.lines = diffLines(text(field.live), text(field.proposed));
+      }
+    }
     result.liveChanges = buildDiffSections(currentTab, view.baseFlow ?? currentTab);
     if (rebase.state !== 'conflict' && rebase.merged) {
       result.vsCurrent = buildDiffSections(

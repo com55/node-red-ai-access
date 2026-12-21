@@ -57,6 +57,7 @@ import {
   presentProposalForApi,
   presentProposalsForApi,
 } from './proposal-present.js';
+import { restoreConflictTarget } from './proposal-rebase.js';
 import {
   ProposalRebaseAckRequiredError,
   ProposalRebaseRaceError,
@@ -66,9 +67,11 @@ import {
   type ProposalService,
 } from './proposal-service.js';
 import {
+  captureClosedFlow,
   expireByTtl,
   rebaseOpenProposalsWith,
   syncOneProposal,
+  syncOpenProposals,
   tryRawLive,
 } from './proposal-sync.js';
 import { sendCaughtRouteError } from './route-errors.js';
@@ -139,7 +142,7 @@ export function createProposalHandler(
         presentOpts,
         nodeTypesAdapter
       );
-      const autoClosedCount = expireByTtl(store);
+      const autoClosedCount = (await syncOpenProposals(store, adapter)).expired;
       const conflicts = findConflictingProposals(store, store.get(proposal.id), req.accessLink.id);
       const warnings = proposal.warnings;
       res.status(201).json({
@@ -174,6 +177,7 @@ export function listProposalsHandler(
     const presentOpts = {
       ...presentOptionsFor(req, httpAdminRoot),
       ...(liveFlowLabels ? { liveFlowLabels } : {}),
+      ...(live ? { liveFlows: live.flows } : {}),
     };
     const include = resolveIncludeFromQuery(req.query);
     let listFilter: ReturnType<typeof parseListProposalsQuery>;
@@ -218,7 +222,7 @@ export function listProposalsHandler(
       storeFilter.flowId = listFilter.flowId;
     }
     const all = presentProposalsForApi(
-      store.list(storeFilter).filter(p => matchesStatusFilter(p.status, listFilter.status)),
+      store.list(storeFilter).filter(p => matchesStatusFilter(p, listFilter.status)),
       { ...presentOpts, include }
     );
     const offset = listFilter.offset ?? 0;
@@ -288,7 +292,13 @@ export function getProposalHandler(
       } else {
         expireByTtl(store);
       }
-      res.json(presentProposalForApi(store.get(id), { ...presentOpts, include }));
+      res.json(
+        presentProposalForApi(store.get(id), {
+          ...presentOpts,
+          include,
+          ...(live ? { liveFlows: live.flows } : {}),
+        })
+      );
     } catch (error) {
       if (error instanceof ProposalNotFoundError) {
         sendSafeJsonError(res, 404, error.code);
@@ -416,7 +426,7 @@ export function confirmProposalLiveCheckedHandler(
 }
 
 export function rejectProposalHandler(service: ProposalService, httpAdminRoot?: string) {
-  return (req: AuthenticatedRequest, res: Response): void => {
+  return async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     const id = req.params.id;
     if (typeof id !== 'string' || id.length === 0) {
       res.status(400).json({ error: 'Missing proposal id' });
@@ -426,7 +436,7 @@ export function rejectProposalHandler(service: ProposalService, httpAdminRoot?: 
     const reason = typeof body.reason === 'string' ? body.reason : 'Rejected by admin';
     try {
       const proposal = presentProposal(
-        service.reject(id, adminActor(req), reason),
+        await service.rejectWithSnapshot(id, adminActor(req), reason),
         presentOptionsFor(req, httpAdminRoot)
       );
       res.json(proposal);
@@ -452,9 +462,10 @@ export function rejectProposalHandler(service: ProposalService, httpAdminRoot?: 
 export function withdrawProposalHandler(
   store: ProposalStore,
   audit: AuditLog,
-  httpAdminRoot?: string
+  httpAdminRoot?: string,
+  adapter?: FlowAdapter
 ) {
-  return (req: AuthenticatedRequest, res: Response): void => {
+  return async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     const id = req.params.id;
     if (typeof id !== 'string' || id.length === 0) {
       res.status(400).json({ error: 'Missing proposal id', code: 'missing_proposal_id' });
@@ -464,6 +475,7 @@ export function withdrawProposalHandler(
     const presentOpts = presentOptionsFor(req, httpAdminRoot);
     const include = resolveIncludeFromQuery(req.query);
     try {
+      const closedFlow = adapter ? await captureClosedFlow(store, adapter, id) : undefined;
       if (!req.accessLink) {
         const withdrawn = withdrawProposalAsActor(
           store,
@@ -471,7 +483,8 @@ export function withdrawProposalHandler(
           adminActor(req),
           id,
           body.reason,
-          presentOpts
+          presentOpts,
+          closedFlow
         );
         res.json(presentProposalForApi(withdrawn, { ...presentOpts, include }));
         return;
@@ -482,7 +495,8 @@ export function withdrawProposalHandler(
         req.accessLink,
         id,
         body.reason,
-        presentOpts
+        presentOpts,
+        closedFlow
       );
       res.json(
         presentAccessibleProposalForApi(store, req.accessLink, withdrawn, {
@@ -608,7 +622,32 @@ export function resolveProposalConflictHandler(
           });
           return;
         }
-        const restored = store.updateBody(existing.id, saved.undo);
+        const choices = (existing.conflictChoices ?? []).filter(c => c.nodeId !== saved.nodeId);
+        const last = choices[choices.length - 1];
+        const restored = store.updateBody(existing.id, {
+          baseFlow: restoreConflictTarget(
+            existing.baseFlow ?? {},
+            saved.undo.baseFlow,
+            existing.payload.flowId,
+            saved.nodeId
+          ),
+          flow: restoreConflictTarget(
+            existing.payload.flow,
+            saved.undo.flow,
+            existing.payload.flowId,
+            saved.nodeId
+          ),
+          warnings: [
+            ...(existing.warnings ?? []).filter(w => w.nodeId !== saved.nodeId),
+            ...saved.undo.warnings.filter(w => w.nodeId === saved.nodeId),
+          ],
+          aiConflictOverrides: [
+            ...(existing.aiConflictOverrides ?? []).filter(c => c.nodeId !== saved.nodeId),
+            ...(saved.undo.aiConflictOverrides ?? []).filter(c => c.nodeId === saved.nodeId),
+          ],
+          conflictChoices: choices,
+          ...(last ? { conflictChoice: last } : {}),
+        });
         const live = await adapter.getFlows();
         const proposal = syncOneProposal(store, restored, live).proposal;
         audit.append('proposal.conflict_resolved', adminActor(req), {
@@ -642,7 +681,7 @@ export function recheckProposalHandler(
 ) {
   return async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
-      expireByTtl(store);
+      await syncOpenProposals(store, adapter);
       let proposal = store.get(String(req.params.id));
       const live = await tryRawLive(adapter);
       if (live && isOpenProposalStatus(proposal.status))

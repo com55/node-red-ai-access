@@ -632,7 +632,14 @@ export function registerRoutes(
         requireAdminSession(RED, 'api')(req, res, () => requireStarPermission(RED)(req, res, next));
     },
     requireJsonContentType('rest'),
-    asyncRoute(withdrawProposalHandler(services.proposalStore, services.auditLog, httpAdminRoot))
+    asyncRoute(
+      withdrawProposalHandler(
+        services.proposalStore,
+        services.auditLog,
+        httpAdminRoot,
+        services.flowAdapter
+      )
+    )
   );
 
   RED.httpAdmin.post(
