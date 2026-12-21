@@ -14,8 +14,8 @@ import {
   type ProposalStore,
 } from '../storage/proposals.js';
 
-import { rebaseFlowTab, type RebaseResult } from './proposal-rebase.js';
-import { rawFlowAdapter } from './secret-redaction.js';
+import { nestedLiveTab, rebaseFlowTab, type RebaseResult } from './proposal-rebase.js';
+import { rawFlowAdapter, redactFlowData } from './secret-redaction.js';
 
 export const DEFAULT_PROPOSAL_TTL_DAYS = 7;
 const DAY_MS = 86_400_000;
@@ -45,7 +45,10 @@ export function isPastTtl(proposal: Proposal, now = nowProvider()): boolean {
 }
 
 /** Close open proposals older than the TTL as `expired`. Returns how many closed. */
-export function expireByTtl(store: ProposalStore, options: { flowId?: string } = {}): number {
+export function expireByTtl(
+  store: ProposalStore,
+  options: { flowId?: string; live?: FlowsSnapshot } = {}
+): number {
   const now = nowProvider();
   const days = Math.round(proposalTtlMs() / DAY_MS);
   let closed = 0;
@@ -55,7 +58,16 @@ export function expireByTtl(store: ProposalStore, options: { flowId?: string } =
     if (store.isApproving(proposal.id)) continue;
     if (!isPastTtl(proposal, now)) continue;
     try {
-      store.markClosed(proposal.id, 'expired', ttlExpiredReason(days));
+      const tab =
+        options.live &&
+        nestedLiveTab(options.live.flows, proposal.payload.flowId, proposal.payload.flow);
+      store.markClosed(
+        proposal.id,
+        'expired',
+        ttlExpiredReason(days),
+        undefined,
+        tab ? redactFlowData(tab).value : undefined
+      );
       closed += 1;
     } catch {
       // Race: already decided — skip.
@@ -103,7 +115,14 @@ export function syncOneProposal(
   const updated =
     store.isApproving(proposal.id) && !options.duringApprove
       ? store.get(proposal.id)
-      : store.recordRebase(proposal.id, rebaseInfoFrom(result));
+      : store.recordRebase(
+          proposal.id,
+          rebaseInfoFrom(result),
+          (() => {
+            const tab = nestedLiveTab(live.flows, proposal.payload.flowId, proposal.payload.flow);
+            return tab ? redactFlowData(tab).value : undefined;
+          })()
+        );
   return { proposal: updated, result };
 }
 
@@ -125,7 +144,7 @@ export async function syncOpenProposals(
   adapter: FlowAdapter | undefined,
   options: { flowId?: string; live?: FlowsSnapshot } = {}
 ): Promise<SyncSummary> {
-  const expired = expireByTtl(store, options.flowId ? { flowId: options.flowId } : {});
+  let expired = 0;
   let live = options.live;
   if (!live && adapter) {
     try {
@@ -134,7 +153,10 @@ export async function syncOpenProposals(
       // Live flows unavailable — keep the last stored rebase state.
     }
   }
-  if (!live) return { expired, conflicts: 0, checked: 0 };
+  if (!live) {
+    expired = expireByTtl(store, options.flowId ? { flowId: options.flowId } : {});
+    return { expired, conflicts: 0, checked: 0 };
+  }
   const summary = rebaseOpenProposalsWith(store, live, options);
   return { ...summary, expired: expired + summary.expired };
 }
@@ -152,7 +174,7 @@ export function rebaseOpenProposalsWith(
     if (store.isApproving(proposal.id)) continue;
     try {
       if (isPastTtl(proposal)) {
-        summary.expired += expireByTtl(store, { flowId: proposal.payload.flowId });
+        summary.expired += expireByTtl(store, { flowId: proposal.payload.flowId, live });
         continue;
       }
       const { proposal: updated } = syncOneProposal(store, proposal, live);
@@ -227,6 +249,21 @@ export async function tryRawLive(
   if (!adapter) return undefined;
   try {
     return await rawFlowAdapter(adapter).getFlows();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Capture the redacted target tab for a closing proposal. */
+export async function captureClosedFlow(
+  store: ProposalStore,
+  adapter: FlowAdapter,
+  id: string
+): Promise<Proposal['closedFlow']> {
+  try {
+    const proposal = store.get(id);
+    const snapshot = await rawFlowAdapter(adapter).getFlow(proposal.payload.flowId);
+    return redactFlowData(snapshot.flow).value;
   } catch {
     return undefined;
   }

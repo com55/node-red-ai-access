@@ -19,6 +19,10 @@ export function liveBeforeRevision(adapter: FlowAdapter, rev: string): FlowsSnap
   return observed?.current.rev === rev ? observed.previous : observed?.current;
 }
 
+export function currentLiveSnapshot(adapter: FlowAdapter): FlowsSnapshot | undefined {
+  return snapshots.get(adapter)?.current;
+}
+
 export function observeFlowSnapshots(adapter: FlowAdapter): void {
   if (observing.has(adapter)) return;
   observing.add(adapter);

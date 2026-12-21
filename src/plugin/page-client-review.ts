@@ -105,14 +105,16 @@ export function pageClientReviewScript(): string {
       var flowId = known && proposalFlowId(known);
       function liveFlow(flow) { return api('/flows/' + encodeURIComponent(flow)).catch(function () { return null; }); }
       var results = await Promise.all([
-        api('/proposals/' + encodeURIComponent(id) + '?include=payload,baseFlow'),
+        api('/proposals/' + encodeURIComponent(id) + '?include=payload,baseFlow,closedFlow'),
         fetchProposalDiff(id),
-        flowId ? liveFlow(flowId) : Promise.resolve(null)
+        flowId && known && (known.status === 'pending' || known.status === 'conflict') ? liveFlow(flowId) : Promise.resolve(null)
       ]);
       if (readProposalHashId() !== id || gen !== detailLoadGen) return;
       var p = results[0], diff = results[1], live = results[2];
-      if (!flowId || flowId !== proposalFlowId(p)) live = await liveFlow(proposalFlowId(p));
+      if ((p.status === 'pending' || p.status === 'conflict') && (!flowId || flowId !== proposalFlowId(p))) live = await liveFlow(proposalFlowId(p));
+      if (p.status !== 'pending' && p.status !== 'conflict') live = null;
       if (readProposalHashId() !== id || gen !== detailLoadGen) return;
+      if (p.closedFlow) p.visualLiveFlow = p.closedFlow;
       if (live) p.visualLiveFlow = live.flow || live;
       var sig = JSON.stringify([p, diff, canApprove, defaultDeploy]);
       detailNeedsRefresh = false;

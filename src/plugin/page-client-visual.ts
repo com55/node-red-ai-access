@@ -247,6 +247,7 @@ export function pageClientVisualGeometryScript(): string {
     return Math.pow(point.x - start.x, 2) + Math.pow(point.y - start.y, 2) > 16;
   }
   function visualMoveOutlinePad(selected) { return selected ? 5.875 : 5; }
+  function visualShowMove(n, state) { return n.moved && (!state.selectedMoveOnly || n.id === state.selected); }
   function visualMoveGeometry(old, next, width, height, pad) {
     pad = pad == null ? visualMoveOutlinePad(false) : pad;
     var dx = next.x - old.x, dy = next.y - old.y;
@@ -392,6 +393,7 @@ function pageClientVisualGraphScript(): string {
     };
   }
   function visualGraph(p, diff) {
+    if (p.status && p.status !== 'pending' && p.status !== 'conflict' && p.closedFlow) p = Object.assign({}, p, { visualLiveFlow: p.closedFlow });
     var before = visualCollect(p.baseFlow || p.visualLiveFlow), after = visualCollect(p.payload && p.payload.flow), live = visualCollect(p.visualLiveFlow), kinds = Object.create(null), entries = Object.create(null);
     // Capture proposal centres and wires before the unchanged-live overlay below.
     var editorPosition = p.visualLiveFlow ? visualEditorPositions(p.baseFlow ? visualCollect(p.baseFlow) : null, Object.assign(Object.create(null), after), live) : null;
@@ -782,7 +784,7 @@ function pageClientVisualRenderScript(): string {
       '<button type="button" class="drawer-close" aria-label="Close details">×</button></div>' +
       '<div class="drawercontent">' + body + '</div></section>';
   }
-  function renderVisualNodeDrawer(n, p, diff) {
+  function renderVisualNodeDrawer(n, p, diff, snapshotNodes) {
     var selectedDiff = Object.assign({}, diff);
     ['added', 'removed', 'modified', 'moved'].forEach(function (kind) {
       selectedDiff[kind] = (diff[kind] || []).filter(function (entry) { return entry.id === n.id; });
@@ -797,10 +799,10 @@ function pageClientVisualRenderScript(): string {
     var eyebrow = conflict ? 'CONFLICT / ' + (fields || n.type || 'node').toUpperCase() : (n.kind || 'modified').toUpperCase() + (n.type === 'group' ? ' GROUP' : ' NODE');
     var conflictBody = renderConflictPanel(p, diff, n.id);
     var body = (diff.baseSnapshotMissing ? '<p class="muted">No starting snapshot was saved with this proposal, so changes are compared with the live flow.</p>' : '') +
-      (conflict ? conflictBody : renderDiffSections(selectedDiff, getDiffMode(), 'Nothing changes.', true));
+      (conflict ? conflictBody : renderDiffSections(selectedDiff, getDiffMode(), 'Nothing changes.', true, p, snapshotNodes));
     if (!conflict && conflictBody) body = conflictBody + body;
     if (n.kind === 'added' || n.kind === 'removed') body = '<div class="drawer-notice">This ' + (n.type === 'group' ? 'group' : 'node') + ' will be ' + (n.kind === 'added' ? 'added.' : 'deleted.') + '</div>' + body;
-    if (n.kind !== 'added') body += '<div class="drawer-editor-link">' + editorJumpLink('node', n.id, 'Show in editor', 'editor-jump-small') + '</div>';
+    if (n.kind !== 'added') body += '<div class="drawer-editor-link">' + proposalNodeJump(p, n.id, snapshotNodes) + '</div>';
     body += '<button type="button" class="visual-show-all">Show all changes</button>';
     return visualDrawer(eyebrow, n.name, (n.type || 'node') + ' · ' + n.id, body);
   }
@@ -819,7 +821,7 @@ function pageClientVisualRenderScript(): string {
       }).join('') + '<pattern id="visual-grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#eee"/></pattern></defs><rect width="100%" height="100%" fill="url(#visual-grid)"/><g class="visual-viewport"></g></svg>' +
       '<div class="visual-layout" role="group" aria-label="Layout mode"><button type="button" data-visual-layout="compact">Compact</button><button type="button" data-visual-layout="editor">Editor positions</button></div><div class="visual-canvas-note">READ-ONLY PREVIEW<br>Proposed flow · changes highlighted</div>' +
       '<span class="visual-pan-hint">Drag to pan' + (touchHint ? '' : ' · Ctrl / ⌘ + scroll to zoom') + '</span><div class="visual-tools"><span class="visual-zoom"></span><button type="button" data-visual-zoom="out" aria-label="Zoom out">−</button><button type="button" data-visual-zoom="in" aria-label="Zoom in">+</button><button type="button" data-visual-zoom="fit">⌗ Fit</button></div></div>' +
-      '<aside class="visual-changed-list"><div class="visual-list-head"><strong>Changed items <span class="visual-list-count"></span></strong></div><div class="visual-node-list"></div><p>Related nodes are shown only on the canvas</p></aside></div><div class="detailregion proposal-diff" data-diff-for="' + esc(p.id) + '">' + visualEmptyDetail() + '</div></section>';
+      '<aside class="visual-changed-list"><div class="visual-list-head"><strong>Changed items <span class="visual-list-count"></span></strong></div><label class="visual-move-toggle" title="Show old and new positions only for the selected moved node, hiding other moved nodes&#39; position markers"><input type="checkbox" role="switch" data-visual-selected-move> Only show selected move</label><div class="visual-node-list"></div><p>Related nodes are shown only on the canvas</p></aside></div><div class="detailregion proposal-diff" data-diff-for="' + esc(p.id) + '">' + visualEmptyDetail() + '</div></section>';
   }
 `;
 }
@@ -829,6 +831,10 @@ function pageClientVisualInteractionScript(): string {
   function mountProposalVisual(p, diff) {
     var host = document.querySelector('[data-visual-for="' + p.id + '"]');
     if (!host) return;
+    if (p.status && p.status !== 'pending' && p.status !== 'conflict' && (!p.closedFlow || !p.baseFlow)) {
+      host.innerHTML = '<p role="status">Historical visual state is unavailable for this proposal.</p>';
+      return;
+    }
     var state = visualStates[p.id];
     if (!state) {
       var layout = 'compact';
@@ -848,9 +854,9 @@ function pageClientVisualInteractionScript(): string {
       visible = visualVisible(graph, state);
       var html = visualGroupBoxes(visible, graph.groups).map(function (box) { return visualGroupMarkup(box, state); }).join('');
       if (state.layout === 'editor') {
-        graph.nodes.forEach(function (n) { if (n.moved) html += visualNodeSvg(n, state, true); });
+        graph.nodes.forEach(function (n) { if (visualShowMove(n, state)) html += visualNodeSvg(n, state, true); });
         graph.nodes.forEach(function (n) {
-          if (!n.moved) return;
+          if (!visualShowMove(n, state)) return;
           var arrow = visualMoveGeometry(n.old, { x: n.px, y: n.py }, n.w, n.h, visualMoveOutlinePad(state.selected === n.id));
           if (!arrow) return;
           html += '<g class="move-arrow" pointer-events="none"><path d="M' + arrow.start.x + ' ' + arrow.start.y + 'L' + arrow.shaftEnd.x + ' ' + arrow.shaftEnd.y + '" fill="none" stroke="#7a6fb0" stroke-width="2" stroke-dasharray="6,5"/>' +
@@ -874,6 +880,7 @@ function pageClientVisualInteractionScript(): string {
       });
       viewport.innerHTML = html;
       host.querySelectorAll('[data-visual-layout]').forEach(function (btn) { btn.setAttribute('aria-pressed', btn.getAttribute('data-visual-layout') === state.layout ? 'true' : 'false'); });
+      host.querySelector('[data-visual-selected-move]').checked = !!state.selectedMoveOnly;
       var changed = visualChangedItems(graph);
       host.querySelector('.visual-list-count').textContent = '(' + changed.length + ')';
       host.querySelector('.visual-node-list').innerHTML = changed.map(function (n) {
@@ -901,7 +908,7 @@ function pageClientVisualInteractionScript(): string {
       cancelFocus();
       var boxes = visible.nodes.map(function (n) { return { x: n.px, y: n.py, w: n.w, h: n.h }; });
       boxes = boxes.concat(visualGroupBoxes(visible, graph.groups));
-      if (state.layout === 'editor') graph.nodes.forEach(function (n) { if (n.moved) boxes.push({ x: n.old.x, y: n.old.y, w: n.w, h: n.h }); });
+      if (state.layout === 'editor') graph.nodes.forEach(function (n) { if (visualShowMove(n, state)) boxes.push({ x: n.old.x, y: n.old.y, w: n.w, h: n.h }); });
       if (!boxes.length) return;
       var w = wrap.clientWidth || 600, h = wrap.clientHeight || Math.round((typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 500) * 0.7);
       state.view = visualFitView(boxes, w, h);
@@ -925,6 +932,8 @@ function pageClientVisualInteractionScript(): string {
     }
     function bindDetails(details) {
       details.onclick = function (ev) {
+        var snapshotFocus = ev.target.closest('[data-snapshot-focus]');
+        if (snapshotFocus) { selectNode(snapshotFocus.getAttribute('data-snapshot-focus'), true, true); return; }
         if (ev.target.closest('.drawer-close')) { closeDetails(); return; }
         if (ev.target.closest('.visual-show-all')) { showAllDiff(); return; }
         var mode = ev.target.closest('[data-diff-mode], [data-conflict-diff-mode]');
@@ -940,7 +949,7 @@ function pageClientVisualInteractionScript(): string {
       state.selected = ''; state.showAll = true; paint();
       var details = detailHost();
       if (details) {
-        details.innerHTML = visualDrawer('PROPOSAL CHANGES', 'All changes', flowLabelOf(p), renderConflictPanel(p, diff) + renderHumanDiff(diff));
+        details.innerHTML = visualDrawer('PROPOSAL CHANGES', 'All changes', flowLabelOf(p), renderConflictPanel(p, diff) + renderHumanDiff(diff, null, p, graph.byId));
         bindDetails(details);
       }
     }
@@ -963,7 +972,7 @@ function pageClientVisualInteractionScript(): string {
         }
       }
       var details = detailHost();
-      if (details) { details.innerHTML = renderVisualNodeDrawer(n, p, diff); bindDetails(details); }
+      if (details) { details.innerHTML = renderVisualNodeDrawer(n, p, diff, graph.byId); bindDetails(details); }
     }
     state.closeDetails = closeDetails;
 
@@ -1026,6 +1035,7 @@ function pageClientVisualEventsScript(): string {
     host.onclick = function (ev) {
       if (suppressClick && ev.detail !== 0 && ev.target.closest('.visual-canvas')) { suppressClick = false; return; }
       suppressClick = false;
+      if (ev.target.matches('[data-visual-selected-move]')) { state.selectedMoveOnly = ev.target.checked; paint(); return; }
       var run = ev.target.closest('[data-visual-run]');
       if (run) { toggleRun(run.getAttribute('data-visual-run')); return; }
       var node = ev.target.closest('[data-visual-node]');

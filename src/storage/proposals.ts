@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
+import { redactFlowData } from '../plugin/secret-redaction.js';
 import type { FlowTab } from '../runtime/types.js';
 
 import { conflictFieldValue } from './field-value.js';
@@ -154,6 +155,10 @@ export interface Proposal {
    * Optional on legacy proposals created before this field existed.
    */
   baseFlow?: Partial<FlowTab>;
+  /** Last redacted live tab observed during a rebase check. */
+  lastLiveFlow?: Partial<FlowTab>;
+  /** Redacted tab state captured at the time of closure. */
+  closedFlow?: Partial<FlowTab>;
   /**
    * Soft validation notes from submit (missing config, unwired nodes, …).
    * Never blocks approve — AI may scaffold first; humans configure later.
@@ -478,6 +483,9 @@ export class ProposalStore {
     if (baseFlow !== undefined) {
       record.baseFlow = baseFlow;
     }
+    if (proposal.lastLiveFlow !== undefined)
+      record.lastLiveFlow = sanitizeFlowTab(proposal.lastLiveFlow);
+    if (proposal.closedFlow !== undefined) record.closedFlow = sanitizeFlowTab(proposal.closedFlow);
     if (typeof proposal.title === 'string' && proposal.title.length > 0) {
       record.title = proposal.title.replace(/\0/g, '').slice(0, 80).trim();
       if (!record.title) {
@@ -718,8 +726,17 @@ export class ProposalStore {
     this.writeAtomic(id, proposal);
   }
 
-  markApproved(id: string, decidedBy: ProposalDecisionBy, resultRev: string): Proposal {
+  markApproved(
+    id: string,
+    decidedBy: ProposalDecisionBy,
+    resultRev: string,
+    closedFlow?: Partial<FlowTab>
+  ): Proposal {
     const proposal = this.get(id);
+    if (isOpenProposalStatus(proposal.status))
+      proposal.closedFlow = redactFlowData(
+        closedFlow ?? proposal.lastLiveFlow ?? proposal.baseFlow ?? proposal.payload.flow
+      ).value;
     proposal.status = 'approved';
     delete proposal.deployPending;
     proposal.decidedBy = decidedBy;
@@ -729,10 +746,19 @@ export class ProposalStore {
     return this.get(id);
   }
 
-  markRejected(id: string, decidedBy: ProposalDecisionBy | undefined, reason: string): Proposal {
+  markRejected(
+    id: string,
+    decidedBy: ProposalDecisionBy | undefined,
+    reason: string,
+    closedFlow?: Partial<FlowTab>
+  ): Proposal {
     if (this.inFlight.has(id)) throw new ProposalConcurrentApproveError(id);
     const proposal = this.get(id);
     proposal.rejectedWhileDeployUnknown = proposal.deployPending?.queueReleased === true;
+    if (isOpenProposalStatus(proposal.status))
+      proposal.closedFlow = redactFlowData(
+        closedFlow ?? proposal.lastLiveFlow ?? proposal.baseFlow ?? proposal.payload.flow
+      ).value;
     proposal.status = 'rejected';
     if (decidedBy) {
       proposal.decidedBy = decidedBy;
@@ -743,8 +769,17 @@ export class ProposalStore {
     return this.get(id);
   }
 
-  markFailed(id: string, decidedBy: ProposalDecisionBy | undefined, reason: string): Proposal {
+  markFailed(
+    id: string,
+    decidedBy: ProposalDecisionBy | undefined,
+    reason: string,
+    closedFlow?: Partial<FlowTab>
+  ): Proposal {
     const proposal = this.get(id);
+    if (isOpenProposalStatus(proposal.status))
+      proposal.closedFlow = redactFlowData(
+        closedFlow ?? proposal.lastLiveFlow ?? proposal.baseFlow ?? proposal.payload.flow
+      ).value;
     proposal.status = 'failed';
     if (decidedBy) {
       proposal.decidedBy = decidedBy;
@@ -755,12 +790,21 @@ export class ProposalStore {
     return this.get(id);
   }
 
-  markWithdrawn(id: string, decidedBy: ProposalDecisionBy, reason: string): Proposal {
+  markWithdrawn(
+    id: string,
+    decidedBy: ProposalDecisionBy,
+    reason: string,
+    closedFlow?: Partial<FlowTab>
+  ): Proposal {
     if (this.inFlight.has(id)) throw new ProposalConcurrentApproveError(id);
     const proposal = this.get(id);
     if (!isOpenProposalStatus(proposal.status)) {
       throw new ProposalNotPendingError(id, proposal.status);
     }
+    if (isOpenProposalStatus(proposal.status))
+      proposal.closedFlow = redactFlowData(
+        closedFlow ?? proposal.lastLiveFlow ?? proposal.baseFlow ?? proposal.payload.flow
+      ).value;
     proposal.status = 'withdrawn';
     proposal.decidedBy = decidedBy;
     proposal.reason = reason;
@@ -777,12 +821,17 @@ export class ProposalStore {
     id: string,
     status: 'expired' | 'superseded',
     reason: string,
-    decidedBy?: ProposalDecisionBy
+    decidedBy?: ProposalDecisionBy,
+    closedFlow?: Partial<FlowTab>
   ): Proposal {
     const proposal = this.get(id);
     if (!isOpenProposalStatus(proposal.status)) {
       throw new ProposalNotPendingError(id, proposal.status);
     }
+    if (isOpenProposalStatus(proposal.status))
+      proposal.closedFlow = redactFlowData(
+        closedFlow ?? proposal.lastLiveFlow ?? proposal.baseFlow ?? proposal.payload.flow
+      ).value;
     proposal.status = status;
     if (decidedBy) {
       proposal.decidedBy = decidedBy;
@@ -797,7 +846,7 @@ export class ProposalStore {
    * Store the latest rebase check; open proposals always stay `pending`.
    * No-op (no write) when nothing changed. Skips decided or in-flight records.
    */
-  recordRebase(id: string, info: ProposalRebaseInfo): Proposal {
+  recordRebase(id: string, info: ProposalRebaseInfo, liveFlow?: Partial<FlowTab>): Proposal {
     const proposal = this.get(id);
     if (!isOpenProposalStatus(proposal.status)) {
       return proposal;
@@ -811,12 +860,14 @@ export class ProposalStore {
       prev.state === info.state &&
       prev.mergedHash === info.mergedHash &&
       prev.liveChangedCount === info.liveChangedCount &&
-      JSON.stringify(prev.conflicts) === JSON.stringify(info.conflicts);
+      JSON.stringify(prev.conflicts) === JSON.stringify(info.conflicts) &&
+      (liveFlow === undefined || isDeepStrictEqual(proposal.lastLiveFlow, liveFlow));
     if (same) {
       return proposal;
     }
     proposal.status = nextStatus;
     proposal.rebase = info;
+    if (liveFlow !== undefined) proposal.lastLiveFlow = redactFlowData(liveFlow).value;
     proposal.updatedAt = new Date(this.now()).toISOString();
     this.writeAtomic(id, proposal);
     return this.get(id);
@@ -848,6 +899,7 @@ export class ProposalStore {
       throw new ProposalConcurrentApproveError(id);
     }
     proposal.baseFlow = update.baseFlow;
+    delete proposal.lastLiveFlow;
     proposal.payload = { flowId: proposal.payload.flowId, flow: update.flow };
     if (update.expectedRev !== undefined) proposal.expectedRev = update.expectedRev;
     if (update.title !== undefined) proposal.title = update.title;

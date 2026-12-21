@@ -55,7 +55,12 @@ import type { CatalogueFetcher, NodeTypesAdapter } from './node-types.js';
 import { autoClosedFields } from './proposal-conflicts.js';
 import { computeProposalDiff } from './proposal-diff.js';
 import { resolveIncludeFromQuery, presentOptionsFor } from './proposal-present.js';
-import { expireByTtl, rebaseOpenProposalsWith, tryRawLive } from './proposal-sync.js';
+import {
+  captureClosedFlow,
+  expireByTtl,
+  rebaseOpenProposalsWith,
+  tryRawLive,
+} from './proposal-sync.js';
 import { createAiAccessDualRateLimiters } from './rate-limit.js';
 import { asyncRoute, sendCaughtRouteError } from './route-errors.js';
 import { buildStatus } from './status.js';
@@ -350,7 +355,7 @@ function registerGetLinkWithdrawRoute(
   app.get(
     `${base}/proposals/:id/withdraw`,
     ...gate,
-    asyncRoute((req: AuthenticatedRequest, res: Response) => {
+    asyncRoute(async (req: AuthenticatedRequest, res: Response) => {
       setNoStore(res);
       const id = req.params.id;
       const link = req.accessLink;
@@ -383,7 +388,8 @@ function registerGetLinkWithdrawRoute(
           link,
           id,
           reason,
-          presentOpts
+          presentOpts,
+          await captureClosedFlow(options.proposalStore, options.flowAdapter, id)
         );
         res.json(
           presentAccessibleProposalForApi(options.proposalStore, link, withdrawn, {

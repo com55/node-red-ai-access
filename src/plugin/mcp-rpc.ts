@@ -44,7 +44,13 @@ import { getNodeTypeDetail, listNodeTypes, searchPalette } from './node-types.js
 import { autoClosedFields } from './proposal-conflicts.js';
 import { computeProposalDiff } from './proposal-diff.js';
 import { presentOptionsFor, presentProposalForApi } from './proposal-present.js';
-import { expireByTtl, rebaseOpenProposalsWith, tryRawLive } from './proposal-sync.js';
+import {
+  captureClosedFlow,
+  expireByTtl,
+  rebaseOpenProposalsWith,
+  syncOpenProposals,
+  tryRawLive,
+} from './proposal-sync.js';
 import {
   accessLinkAuditActor,
   mcpOperationName,
@@ -542,7 +548,9 @@ function registerProposalTools(
           }),
           mine: true,
         };
-        const autoClosedCount = expireByTtl(services.proposalStore);
+        const autoClosedCount = (
+          await syncOpenProposals(services.proposalStore, services.flowAdapter)
+        ).expired;
         const conflicts = conflictWarningFields(
           findConflictingProposals(
             services.proposalStore,
@@ -859,7 +867,7 @@ function registerProposalActionTools(
         reason: z.string().optional().describe('Optional withdraw reason'),
       },
     },
-    ({ id, reason }) => {
+    async ({ id, reason }) => {
       try {
         const withdrawn = withdrawMyProposal(
           services.proposalStore,
@@ -867,7 +875,8 @@ function registerProposalActionTools(
           accessLink,
           id,
           reason,
-          presentOpts
+          presentOpts,
+          await captureClosedFlow(services.proposalStore, services.flowAdapter, id)
         );
         return jsonResult(
           presentAccessibleProposalForApi(

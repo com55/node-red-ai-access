@@ -5,7 +5,11 @@
 import { randomUUID } from 'node:crypto';
 
 import { FlowRevisionConflictError } from '../runtime/errors.js';
-import { liveBeforeRevision, observeFlowSnapshots } from '../runtime/live-observer.js';
+import {
+  currentLiveSnapshot,
+  liveBeforeRevision,
+  observeFlowSnapshots,
+} from '../runtime/live-observer.js';
 import type { DeploymentType, FlowAdapter } from '../runtime/types.js';
 import type { AuditLog } from '../storage/audit-log.js';
 import {
@@ -20,14 +24,8 @@ import {
 
 import { presentProposal, resolveFlowLabel } from './proposal-present.js';
 import { hashFlowTab, nestedLiveTab } from './proposal-rebase.js';
-import {
-  expireByTtl,
-  isPastTtl,
-  rebaseInfoFrom,
-  syncOneProposal,
-  syncOpenProposals,
-} from './proposal-sync.js';
-import { rawFlowAdapter } from './secret-redaction.js';
+import { isPastTtl, rebaseInfoFrom, syncOneProposal, syncOpenProposals } from './proposal-sync.js';
+import { rawFlowAdapter, redactFlowData } from './secret-redaction.js';
 
 function auditProposalMeta(proposal: Proposal): {
   proposalId: string;
@@ -155,6 +153,16 @@ export class ProposalService {
     observeFlowSnapshots(rawFlowAdapter(adapter));
   }
 
+  private async closeFlow(id: string): Promise<Proposal['closedFlow']> {
+    try {
+      const proposal = this.proposals.get(id);
+      const snapshot = await rawFlowAdapter(this.adapter).getFlow(proposal.payload.flowId);
+      return redactFlowData(snapshot.flow).value;
+    } catch {
+      return undefined;
+    }
+  }
+
   unknownDeployBlocks(): Proposal[] {
     return this.proposals.list().filter(p => p.deployPending?.queueReleased);
   }
@@ -259,7 +267,8 @@ export class ProposalService {
       const failed = this.proposals.markFailed(
         id,
         decidedBy,
-        `Unsupported proposal type '${proposalType}'`
+        `Unsupported proposal type '${proposalType}'`,
+        await this.closeFlow(id)
       );
       this.audit.append('proposal.failed', decidedBy, {
         ...meta,
@@ -269,13 +278,13 @@ export class ProposalService {
     }
     if (isPastTtl(proposal)) {
       this.proposals.releaseLock(id);
-      expireByTtl(this.proposals, { flowId: proposal.payload.flowId });
+      await syncOpenProposals(this.proposals, this.adapter, { flowId: proposal.payload.flowId });
       throw new ProposalNotPendingError(id, this.proposals.get(id).status);
     }
 
     const raw = rawFlowAdapter(this.adapter);
-    const markAlreadyApplied = (current: Proposal, rev: string): Proposal => {
-      const applied = this.proposals.markApproved(id, decidedBy, rev);
+    const markAlreadyApplied = async (current: Proposal, rev: string): Promise<Proposal> => {
+      const applied = this.proposals.markApproved(id, decidedBy, rev, await this.closeFlow(id));
       this.audit.append('proposal.approved', decidedBy, {
         ...meta,
         resultRev: rev,
@@ -296,7 +305,7 @@ export class ProposalService {
         (liveHash === current.deployPending?.mergedHash ||
           liveHash === hashFlowTab(current.payload.flow))
       ) {
-        approved = markAlreadyApplied(current, live.rev);
+        approved = await markAlreadyApplied(current, live.rev);
         break;
       }
       const { result } = syncOneProposal(this.proposals, current, live, { duringApprove: true });
@@ -309,7 +318,7 @@ export class ProposalService {
         throw new ProposalConflictError(id, rebaseInfoFrom(result).conflicts);
       }
       if (liveHash === result.mergedHash) {
-        approved = markAlreadyApplied(current, live.rev);
+        approved = await markAlreadyApplied(current, live.rev);
         break;
       }
       const needsAck = result.state === 'merged' || options.mergedHash !== undefined;
@@ -420,8 +429,18 @@ export class ProposalService {
               });
               console.warn(message);
             }
+            const closedFlow = await this.closeFlow(id);
+            if (!alreadyLive && !ownsOutcome()) {
+              clearUnknown();
+              return;
+            }
             if (alreadyLive) {
-              this.proposals.markApproved(id, latest.decidedBy ?? decidedBy, applied.rev);
+              this.proposals.markApproved(
+                id,
+                latest.decidedBy ?? decidedBy,
+                applied.rev,
+                closedFlow
+              );
               this.audit.append('proposal.late_deploy_already_applied', decidedBy, {
                 ...meta,
                 attemptId,
@@ -432,7 +451,7 @@ export class ProposalService {
               clearUnknown();
               return;
             }
-            this.proposals.markApproved(id, decidedBy, applied.rev);
+            this.proposals.markApproved(id, decidedBy, applied.rev, closedFlow);
             this.audit.append('proposal.approved', decidedBy, {
               ...meta,
               resultRev: applied.rev,
@@ -446,7 +465,12 @@ export class ProposalService {
             clearUnknown();
           }
         );
-        approved = this.proposals.markApproved(id, decidedBy, applied.rev);
+        approved = this.proposals.markApproved(
+          id,
+          decidedBy,
+          applied.rev,
+          await this.closeFlow(id)
+        );
         this.audit.append('proposal.approved', decidedBy, {
           ...meta,
           resultRev: applied.rev,
@@ -467,7 +491,7 @@ export class ProposalService {
           continue; // flows moved between read and deploy — rebase again
         }
         const message = error instanceof Error ? error.message : String(error);
-        const failed = this.proposals.markFailed(id, decidedBy, message);
+        const failed = this.proposals.markFailed(id, decidedBy, message, await this.closeFlow(id));
         this.audit.append('proposal.failed', decidedBy, {
           ...meta,
           reason: message,
@@ -537,14 +561,34 @@ export class ProposalService {
     }
   }
 
-  reject(id: string, decidedBy: ProposalDecisionBy, reason: string): Proposal {
+  async rejectWithSnapshot(
+    id: string,
+    decidedBy: ProposalDecisionBy,
+    reason: string
+  ): Promise<Proposal> {
+    return this.reject(id, decidedBy, reason, await this.closeFlow(id));
+  }
+
+  reject(
+    id: string,
+    decidedBy: ProposalDecisionBy,
+    reason: string,
+    closedFlow?: Proposal['closedFlow']
+  ): Proposal {
     const proposal = this.proposals.get(id);
     const unknown = this.unknownDeployBlocks();
     if (!isOpenProposalStatus(proposal.status)) {
       throw new ProposalNotPendingError(id, proposal.status);
     }
     const meta = auditProposalMeta(proposal);
-    let rejected = this.proposals.markRejected(id, decidedBy, reason.trim() || 'Rejected by admin');
+    const live = currentLiveSnapshot(rawFlowAdapter(this.adapter));
+    const tab = live && nestedLiveTab(live.flows, proposal.payload.flowId, proposal.payload.flow);
+    let rejected = this.proposals.markRejected(
+      id,
+      decidedBy,
+      reason.trim() || 'Rejected by admin',
+      closedFlow ?? (tab ? redactFlowData(tab).value : undefined)
+    );
     if (unknown.length) rejected = this.proposals.flagRejectedWhileDeployUnknown(id);
     this.audit.append('proposal.rejected', decidedBy, {
       ...meta,

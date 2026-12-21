@@ -128,6 +128,20 @@ and this project adheres to
 - Make the dashboard and editor sidebar MCP OAuth controls accessible toggle
   switches.
 
+## [0.2.0-beta.18] - 2026-12-21
+
+- Save a server-side `closedFlow` snapshot of the affected flow tab when a
+  proposal closes, on every close path (approve, reject, fail, withdraw, expire,
+  and supersede). Visual View renders closed proposals only from this snapshot,
+  with no fallback to the live flow. Proposals that closed before this release
+  are not backfilled and show that historical state is unavailable.
+- Add an "Only show selected move" toggle, laid out horizontally, to the Visual
+  View Changed items panel. When enabled, only the old and new positions of the
+  selected moved node are shown.
+- Replace "Show in editor" with "Focus in snapshot" for node actions in closed
+  proposals, so they select and centre the node in the saved snapshot instead of
+  opening the live Node-RED editor.
+
 ## [0.2.0-beta.17] - 2026-11-19
 
 - Draw Visual View wires with Node-RED link paths and mark removed wires with a

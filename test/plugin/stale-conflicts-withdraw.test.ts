@@ -413,5 +413,9 @@ describe('stale close, conflict trim, GET withdraw confirm', () => {
     );
     expect(ok.status).toBe(200);
     expect(ok.body.status).toBe('withdrawn');
+    const closed = new ProposalStore(resolveAiAccessPaths(userDir)).get(id);
+    expect(closed.closedFlow?.nodes).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'n2', template: 'Hello' })])
+    );
   });
 });

@@ -2096,7 +2096,7 @@ function pageClientScriptPartBDiffPresence(): string {
       '<code class="presence-inline">' + esc(JSON.stringify(p.value)) + '</code></div>';
   }
 
-  function renderPresenceNode(n, kind) {
+  function renderPresenceNode(n, kind, p, snapshotNodes) {
     var open = kind === 'added' ? ' open' : '';
     var summaryText = n.summary
       ? esc(n.summary)
@@ -2119,7 +2119,7 @@ function pageClientScriptPartBDiffPresence(): string {
     return '<details class="node-presence node-' + kind + '"' + open + '>' +
       '<summary><span class="presence-summary-text">' + summaryText + '</span>' +
       idHint +
-      (kind === 'removed' ? ' ' + editorJumpLink('node', n.id, 'Show in editor', 'editor-jump-small') : '') +
+      (kind === 'removed' ? ' ' + proposalNodeJump(p, n.id, snapshotNodes) : '') +
       '</summary>' +
       '<div class="presence-body">' + body + '</div></details>';
   }
@@ -2230,7 +2230,7 @@ function pageClientScriptPartBDiffView(): string {
 
 function pageClientScriptPartBDiffView2(): string {
   return `
-  function renderDiffSections(sections, mode, emptyMsg, selected) {
+  function renderDiffSections(sections, mode, emptyMsg, selected, p, snapshotNodes) {
     var parts = sections.summary && (sections.summary.tabChanges || []).length
       ? '<p>Flow settings changed: ' + esc(sections.summary.tabChanges.join(', ')) + '</p>' : '';
     if (sections.tabProperties && sections.tabProperties.length) {
@@ -2238,12 +2238,12 @@ function pageClientScriptPartBDiffView2(): string {
     }
     if (sections.added && sections.added.length) {
       parts += '<div class="diff-section">' + (selected ? '' : '<h4>Added nodes</h4>') +
-        sections.added.map(function (n) { return renderPresenceNode(n, 'added'); }).join('') +
+        sections.added.map(function (n) { return renderPresenceNode(n, 'added', p, snapshotNodes); }).join('') +
         '</div>';
     }
     if (sections.removed && sections.removed.length) {
       parts += '<div class="diff-section">' + (selected ? '' : '<h4>Removed nodes</h4>') +
-        sections.removed.map(function (n) { return renderPresenceNode(n, 'removed'); }).join('') +
+        sections.removed.map(function (n) { return renderPresenceNode(n, 'removed', p, snapshotNodes); }).join('') +
         '</div>';
     }
     if (sections.moved && sections.moved.length) {
@@ -2252,7 +2252,7 @@ function pageClientScriptPartBDiffView2(): string {
           function position(point) { return '(' + esc(point.x) + ', ' + esc(point.y) + ')'; }
           return '<div class="moved-node"><strong>' + esc(n.name || n.type) + '</strong> ' +
             '<span class="moved-position">' + position(n.before) + ' → ' + position(n.after) + '</span> ' +
-            editorJumpLink('node', n.id, 'Show in editor', 'editor-jump-small') + '</div>';
+            proposalNodeJump(p, n.id, snapshotNodes) + '</div>';
         }).join('') + '</div>';
     }
     if (sections.modified && sections.modified.length) {
@@ -2267,7 +2267,7 @@ function pageClientScriptPartBDiffView2(): string {
             : (' <span class="muted tip-id" title="' + esc(m.id) + '">' + tipId(m.id, 8) + '</span>');
           return '<div class="modified-node">' +
             (selected ? '' : '<div class="modified-heading">' + heading + idHint + ' ' +
-            editorJumpLink('node', m.id, 'Show in editor', 'editor-jump-small') + '</div>') +
+            proposalNodeJump(p, m.id, snapshotNodes) + '</div>') +
             (m.changes || []).map(function (ch) { return renderPropertyChange(ch, mode); }).join('') +
             '</div>';
         }).join('') + '</div>';
@@ -2296,20 +2296,21 @@ function pageClientScriptPartBDiffView2(): string {
       (diff.moved || []).map(function (n) { return [n.id, n.before, n.after]; })]);
   }
 
-  function renderHumanDiff(diff, mode) {
+  function renderHumanDiff(diff, mode, p, snapshotNodes) {
     if (!diff) return '<p class="muted">Diff unavailable.</p>';
+    if (diff.historicalStateUnavailable) return '<p role="status">Historical state is unavailable for this proposal.</p>';
     mode = mode || getDiffMode();
     var missing = diff.baseSnapshotMissing
       ? '<p class="muted">No starting snapshot was saved with this proposal, so changes are compared with the live flow.</p>'
       : '';
-    var sections = renderDiffSections(diff, mode, 'Nothing changes.');
+    var sections = renderDiffSections(diff, mode, 'Nothing changes.', false, p, snapshotNodes);
     var liveChanged = diffHasChanges(diff.liveChanges);
     var identical = diff.vsCurrent && diffComparisonKey(diff) === diffComparisonKey(diff.vsCurrent);
     var liveHtml = liveChanged
       ? '<details class="editor-changes"><summary>Changed in editor since submit</summary>' +
-        renderDiffSections(diff.liveChanges, mode, 'No editor changes.') + '</details>' : '';
+        renderDiffSections(diff.liveChanges, mode, 'No editor changes.', false, p, snapshotNodes) + '</details>' : '';
     var deployHtml = diff.vsCurrent
-      ? renderDiffSections(diff.vsCurrent, mode, 'Nothing changes in the live flow.')
+      ? renderDiffSections(diff.vsCurrent, mode, 'Nothing changes in the live flow.', false, p, snapshotNodes)
       : '<p class="muted">Resolve conflicts to preview what will deploy.</p>';
     if (proposalHasNoNetChange(diff)) {
       return '<p class="no-net-change" role="status"><strong>Nothing changes in the live flow.</strong> ' +
@@ -2611,7 +2612,7 @@ function pageClientScriptPartB2Cards(): string {
     return '<span class="proposal-meta-line">' +
       (flowLabel
         ? '<span class="proposal-flow">' +
-          (proposalFlowId(p) ? editorJumpLink('flow', proposalFlowId(p), flowLabel) : esc(flowLabel)) +
+          (proposalFlowId(p) && (p.status === 'pending' || p.status === 'conflict') ? editorJumpLink('flow', proposalFlowId(p), flowLabel) : esc(flowLabel)) +
           '</span> · '
         : '') +
       timeHtml +
@@ -2651,7 +2652,7 @@ function pageClientScriptPartB2Cards(): string {
     var actions = renderPendingActions(p, stale);
     var changes = '<div class="proposal-visual-host" data-visual-for="' + esc(p.id) + '">' +
       '<div class="detailregion proposal-diff" data-diff-for="' + esc(p.id) + '">' +
-      (cached && proposalHasNoNetChange(cached) ? renderHumanDiff(cached) : '<p class="muted">Loading changes…</p>') + '</div></div>';
+      (cached && proposalHasNoNetChange(cached) ? renderHumanDiff(cached, null, p) : '<p class="muted">Loading changes…</p>') + '</div></div>';
     return '<article class="proposal-detail" id="proposal-' + esc(p.id) +
       '" data-id="' + esc(p.id) + '" data-status="' + esc(p.status) + '">' +
       '<div class="visual-eyebrow">Proposal review / Visual View</div><header class="proposal-card-head">' +
@@ -2948,14 +2949,14 @@ function pageClientScriptPartB2Focus(): string {
 
 function pageClientScriptPartB2Apply(): string {
   return `
-  function bindDiffModeToggle(host, diff) {
+  function bindDiffModeToggle(host, diff, p) {
     host.querySelectorAll('[data-diff-mode]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var mode = btn.getAttribute('data-diff-mode');
         if (mode !== 'split' && mode !== 'unified') return;
         setDiffMode(mode);
-        host.innerHTML = renderDiffView(diff, mode);
-        bindDiffModeToggle(host, diff);
+        host.innerHTML = renderHumanDiff(diff, mode, p);
+        bindDiffModeToggle(host, diff, p);
         bindPresencePreviewToggles(host);
       });
     });
@@ -3085,8 +3086,9 @@ function pageClientScriptPartB2Apply(): string {
       applyDiffToProposalCard(id, diff);
       host = document.querySelector('.proposal-diff[data-diff-for="' + id + '"]');
       if (host) {
-        host.innerHTML = renderHumanDiff(diff);
-        bindDiffModeToggle(host, diff);
+        var diffProposal = proposalDetails[id] || cachedProposals.filter(function (item) { return item.id === id; })[0];
+        host.innerHTML = renderHumanDiff(diff, null, diffProposal);
+        bindDiffModeToggle(host, diff, diffProposal);
         bindPresencePreviewToggles(host);
       }
       var visualProposal = proposalDetails[id];
@@ -3855,6 +3857,11 @@ export function pageClientEditorJumpScript(): string {
   function editorHashHref(kind, id) {
     var base = editorRoot && editorRoot !== '/' ? String(editorRoot).replace(/\\/$/, '') + '/' : '/';
     return base + '#' + (['flow', 'tab', 'subflow'].indexOf(kind) >= 0 ? 'flow' : kind === 'group' ? 'group' : 'node') + '/' + encodeURIComponent(String(id));
+  }
+  function proposalNodeJump(p, id, snapshotNodes) {
+    if (!p || !p.status || p.status === 'pending' || p.status === 'conflict') return editorJumpLink('node', id, 'Show in editor', 'editor-jump-small');
+    if (!snapshotNodes || !snapshotNodes[id] || !snapshotNodes[id].kind) return '';
+    return '<button type="button" class="editor-jump-small" data-snapshot-focus="' + esc(id) + '" title="Select and center this node in the saved snapshot">Focus in snapshot</button>';
   }
   function editorJumpLink(kind, id, text, extraClass) {
     if (!id) return esc(text);

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDiffSections,
   buildProposalDiff,
+  computeProposalDiff,
   isLargeDelete,
 } from '../../src/plugin/proposal-diff.js';
 import type { Proposal } from '../../src/storage/proposals.js';
@@ -305,4 +306,88 @@ describe('flow settings comparisons', () => {
       },
     ]);
   });
+});
+
+describe('closed proposal diffs', () => {
+  it('resolves wire targets from the closed snapshot without consulting the live flow', async () => {
+    const p = proposal({
+      status: 'rejected',
+      baseFlow: { id: 'tab1', nodes: [] },
+      closedFlow: {
+        id: 'tab1',
+        nodes: [{ id: 'target', type: 'debug', name: 'Historical target' }],
+      },
+      payload: {
+        flowId: 'tab1',
+        flow: { id: 'tab1', nodes: [{ id: 'source', type: 'inject', wires: [['target']] }] },
+      },
+    });
+    const adapter = {
+      kind: 'red' as const,
+      getFlow: async () => {
+        throw new Error('unexpected live read');
+      },
+      getFlows: async () => {
+        throw new Error('unexpected live read');
+      },
+      setFlows: async () => {
+        throw new Error('unexpected live write');
+      },
+    };
+    const result = await computeProposalDiff(p, adapter);
+    expect(JSON.stringify(result.added)).toContain('Historical target');
+  });
+
+  it('marks legacy closed history unavailable without reading the live flow', async () => {
+    const p = proposal({
+      status: 'rejected',
+      baseFlow: undefined,
+      closedFlow: undefined,
+      payload: { flowId: 'tab1', flow: { id: 'tab1', nodes: [] } },
+    });
+    const adapter = {
+      kind: 'red' as const,
+      getFlow: async () => {
+        throw new Error('unexpected live read');
+      },
+      getFlows: async () => {
+        throw new Error('unexpected live read');
+      },
+      setFlows: async () => {
+        throw new Error('unexpected live write');
+      },
+    };
+    const result = await computeProposalDiff(p, adapter);
+    expect(result.historicalStateUnavailable).toBe(true);
+    expect(result.summary.added).toBe(0);
+  });
+
+  it.each(['approved', 'rejected', 'failed', 'withdrawn', 'expired', 'superseded'] as const)(
+    'does not read live flows for %s',
+    async status => {
+      const p = proposal({
+        status,
+        baseFlow: { id: 'tab1', nodes: [{ id: 'n1', type: 'inject', name: 'before' }] },
+        payload: {
+          flowId: 'tab1',
+          flow: { id: 'tab1', nodes: [{ id: 'n1', type: 'inject', name: 'after' }] },
+        },
+      });
+      const adapter = {
+        kind: 'red' as const,
+        getFlow: async () => {
+          throw new Error('unexpected live read');
+        },
+        getFlows: async () => {
+          throw new Error('unexpected live read');
+        },
+        setFlows: async () => {
+          throw new Error('unexpected live write');
+        },
+      };
+      const result = await computeProposalDiff(p, adapter);
+      expect(result.modified[0]?.id).toBe('n1');
+      expect(result.baseRevChanged).toBe(false);
+    }
+  );
 });

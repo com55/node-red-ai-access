@@ -1198,6 +1198,13 @@ section.panel { scroll-margin-top: 1rem; }
 
 .switch-label { display: flex; gap: 0.6rem; align-items: flex-start; cursor: pointer; }
 .switch-label input { margin-top: 0.25rem; width: 1.05rem; height: 1.05rem; flex: 0 0 auto; }
+.visual-move-toggle { display: flex; flex-direction: row; align-items: center; flex-shrink: 0; gap: 0.6rem; padding: 10px 14px; border-bottom: 1px solid #dce3e8; white-space: nowrap; cursor: pointer; }
+.visual-move-toggle input { appearance: none; box-sizing: border-box; display: inline-block; position: relative; width: 2.4rem; height: 1.35rem; flex: 0 0 auto; border: 1px solid var(--red-ui-form-input-border-color, #888); border-radius: 1rem; background: var(--red-ui-form-input-border-color, #888); cursor: pointer; vertical-align: middle; }
+.visual-move-toggle input::before { content: ''; position: absolute; top: 0.15rem; left: 0.15rem; width: 0.9rem; height: 0.9rem; border-radius: 50%; background: var(--red-ui-primary-background, #fff); }
+.visual-move-toggle input:checked { background: var(--red-ui-text-color-link, #4682b4); border-color: var(--red-ui-text-color-link, #4682b4); }
+.visual-move-toggle input:checked::before { left: calc(100% - 1.05rem); }
+.visual-move-toggle input:focus-visible { outline: 2px solid var(--red-ui-form-input-border-selected-color, #4682b4); outline-offset: 3px; }
+.visual-move-toggle input:disabled { opacity: 0.5; cursor: not-allowed; }
 .lock-badge {
   font-size: 0.8rem; color: var(--muted); border: 1px solid var(--line);
   border-radius: 999px; padding: 0.1rem 0.5rem; white-space: nowrap;

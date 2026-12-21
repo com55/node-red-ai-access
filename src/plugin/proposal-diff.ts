@@ -153,6 +153,8 @@ export interface ProposalDiffResult extends DiffSections {
   compareAgainst: 'base' | 'current';
   /** True when the proposal has no stored baseFlow (legacy). */
   baseSnapshotMissing?: boolean;
+  /** Historical comparison cannot be reconstructed. */
+  historicalStateUnavailable?: boolean;
   /**
    * When pending + baseRevChanged and a base snapshot exists: proposal vs live
    * flow (what would apply / conflict with the current editor state).
@@ -466,10 +468,14 @@ function flowLabelOf(flow: Partial<FlowTab>): string {
 
 export function buildDiffSections(
   afterFlow: Partial<FlowTab>,
-  beforeFlow: Partial<FlowTab>
+  beforeFlow: Partial<FlowTab>,
+  contextFlow?: Partial<FlowTab>
 ): DiffSections {
   const beforeNodes = collectNodes(beforeFlow);
   const afterNodes = collectNodes(afterFlow);
+  const contextNodes = collectNodes(contextFlow ?? {});
+  const beforeTargets = new Map([...contextNodes, ...beforeNodes]);
+  const afterTargets = new Map([...contextNodes, ...afterNodes]);
   const afterLabel = flowLabelOf(afterFlow) || flowLabelOf(beforeFlow);
   const beforeLabel = flowLabelOf(beforeFlow) || flowLabelOf(afterFlow);
 
@@ -481,22 +487,22 @@ export function buildDiffSections(
   // Preserve flow/wiring order (nodes array order) — do not sort added by id.
   for (const node of afterFlow.nodes ?? []) {
     if (!beforeNodes.has(node.id)) {
-      added.push(toPresenceNode(node, 'added', afterLabel, afterNodes));
+      added.push(toPresenceNode(node, 'added', afterLabel, afterTargets));
     }
   }
   for (const node of afterFlow.configs ?? []) {
     if (!beforeNodes.has(node.id)) {
-      added.push(toPresenceNode(node, 'added', afterLabel, afterNodes));
+      added.push(toPresenceNode(node, 'added', afterLabel, afterTargets));
     }
   }
   for (const node of beforeFlow.nodes ?? []) {
     if (!afterNodes.has(node.id)) {
-      removed.push(toPresenceNode(node, 'removed', beforeLabel, beforeNodes));
+      removed.push(toPresenceNode(node, 'removed', beforeLabel, beforeTargets));
     }
   }
   for (const node of beforeFlow.configs ?? []) {
     if (!afterNodes.has(node.id)) {
-      removed.push(toPresenceNode(node, 'removed', beforeLabel, beforeNodes));
+      removed.push(toPresenceNode(node, 'removed', beforeLabel, beforeTargets));
     }
   }
   for (const [id, after] of afterNodes) {
@@ -581,7 +587,11 @@ export function buildProposalDiff(
     vsCurrent?: DiffSections;
   } = {}
 ): ProposalDiffResult {
-  const sections = buildDiffSections(proposal.payload.flow, before.flow);
+  const sections = buildDiffSections(
+    proposal.payload.flow,
+    before.flow,
+    isOpenProposalStatus(proposal.status) ? undefined : proposal.closedFlow
+  );
   const currentRev = options.currentRev ?? before.rev;
   const expectedRev = proposal.expectedRev;
   const baseRevChanged =
@@ -621,6 +631,26 @@ export async function computeProposalDiff(
 ): Promise<ProposalDiffResult> {
   const flowId = proposal.payload.flowId;
   const emptyTab: Partial<FlowTab> = { id: flowId, type: 'tab', nodes: [], configs: [] };
+
+  // A decided proposal must never consult the current flow: it may have
+  // changed or disappeared since the decision.
+  if (!isOpenProposalStatus(proposal.status)) {
+    const result = buildProposalDiff(
+      proposal,
+      {
+        rev: proposal.expectedRev,
+        flow: proposal.baseFlow ?? proposal.closedFlow ?? proposal.payload.flow,
+      },
+      {
+        currentRev: proposal.expectedRev,
+        compareAgainst: 'base',
+        baseSnapshotMissing: proposal.baseFlow === undefined,
+        baseRevChanged: false,
+      }
+    );
+    if (!proposal.baseFlow || !proposal.closedFlow) result.historicalStateUnavailable = true;
+    return result;
+  }
 
   let liveRev = proposal.expectedRev;
   let liveFlow: Partial<FlowTab> = emptyTab;

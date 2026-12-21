@@ -498,6 +498,8 @@ describe('PR #74 follow-ups: whole-file ids, multi-status, messages, hints, mine
       .set('Authorization', `Bearer ${token}`);
     expect(listed.status).toBe(200);
     expect(listed.body.proposals[0].status).toBe('expired');
+    const closed = JSON.parse(readFileSync(path, 'utf8'));
+    expect(closed.closedFlow).toMatchObject({ id: 'tab-1', type: 'tab' });
   }
 
   it('status supports comma-separated and repeated values on REST and GET', async () => {

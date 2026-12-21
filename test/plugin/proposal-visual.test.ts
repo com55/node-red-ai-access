@@ -30,6 +30,12 @@ function browserHelpers(
   const preferences = new Map<string, string>();
   const context = {
     ResizeObserver: resizeObserver,
+    performance: { now: () => 0 },
+    requestAnimationFrame: (callback: (now: number) => void) => {
+      callback(300);
+      return 1;
+    },
+    cancelAnimationFrame: () => undefined,
     document: {
       createElement: environment.canvas
         ? () => ({ getContext: () => environment.canvas })
@@ -1349,6 +1355,19 @@ describe('Node-RED link geometry', () => {
 describe('Visual View geometry', () => {
   const moveGeometry = runInNewContext(pageClientVisualGeometryScript() + '\nvisualMoveGeometry;');
 
+  it('limits move indicators to the selected moved node when enabled', () => {
+    const showMove = runInNewContext(pageClientVisualGeometryScript() + '\nvisualShowMove;');
+    const first = { id: 'first', moved: true };
+    const second = { id: 'second', moved: true };
+    expect(showMove(first, { selectedMoveOnly: false })).toBe(true);
+    expect(showMove(second, { selectedMoveOnly: true, selected: 'first' })).toBe(false);
+    expect(showMove(first, { selectedMoveOnly: true, selected: 'first' })).toBe(true);
+    expect(showMove(first, { selectedMoveOnly: true, selected: '' })).toBe(false);
+    expect(
+      showMove({ id: 'first', moved: false }, { selectedMoveOnly: true, selected: 'first' })
+    ).toBe(false);
+  });
+
   it.each([
     { next: { x: 200, y: 120 }, end: { x: 166.66666666666669, y: 100 } },
     { next: { x: 400, y: 0 }, end: { x: 345, y: 0 } },
@@ -1909,6 +1928,29 @@ describe('proposal summaries and deploy controls', () => {
       expect(ui.getListState()).toEqual(['conflict', 'my title']);
     }
   );
+
+  it('uses the saved closed flow when the live flow has changed', () => {
+    const ui = browserHelpers();
+    const baseFlow = { nodes: [{ id: 'source', type: 'inject', wires: [['target']] }] };
+    const closedFlow = {
+      nodes: [
+        { id: 'source', type: 'inject', wires: [['target']] },
+        { id: 'target', type: 'debug', name: 'Saved target' },
+      ],
+    };
+    const p = {
+      id: 'p',
+      status: 'rejected',
+      baseFlow,
+      closedFlow,
+      visualLiveFlow: { nodes: [{ id: 'other', type: 'debug' }] },
+      payload: { flow: baseFlow },
+    };
+    const graph = ui.visualGraph(p, buildDiffSections(baseFlow, baseFlow));
+    expect(graph.nodes.map((node: any) => node.id)).toContain('target');
+    expect(graph.nodes.map((node: any) => node.id)).not.toContain('other');
+    expect(graph.edges.some((edge: any) => edge.to === 'target')).toBe(true);
+  });
 
   it('disambiguates matching custom titles across flows without adding flow suffixes', () => {
     const ui = browserHelpers();
@@ -2616,6 +2658,7 @@ describe('Moved classification and review', () => {
       '.visual-zoom': {},
       '.visual-list-count': {},
       '.visual-node-list': rows,
+      '[data-visual-selected-move]': { checked: false },
     };
     const host = {
       innerHTML: '',
@@ -2648,6 +2691,7 @@ describe('Moved classification and review', () => {
       host.onclick({
         detail: 0,
         target: {
+          matches: () => false,
           closest: (query: string) => (query === selector ? { getAttribute: () => attr } : null),
         },
       });
@@ -2705,6 +2749,24 @@ describe('Moved classification and review', () => {
     expect(rows.innerHTML).toContain('moved selected');
     expect(viewport.innerHTML).toContain('selection-glow');
     expect(diffHost.innerHTML).toContain('MOVED NODE');
+  });
+
+  it('selects and centers a closed proposal node from its snapshot control', () => {
+    const { p, showAll, diffHost, rows, pan, screenPosition } = mount();
+    p.status = 'approved';
+    showAll.onclick();
+    expect(diffHost.innerHTML).toContain('data-snapshot-focus="move"');
+    pan(900, -600);
+    diffHost.onclick({
+      target: {
+        closest: (selector: string) =>
+          selector === '[data-snapshot-focus]' ? { getAttribute: () => 'move' } : null,
+      },
+    });
+    expect(rows.innerHTML).toContain('moved selected');
+    expect(screenPosition().x).toBeCloseTo(300);
+    expect(screenPosition().y).toBeCloseTo(175);
+    expect(diffHost.innerHTML).toContain('Focus in snapshot');
   });
 
   it('keeps a comfortably visible canvas selection in place and opens its drawer', () => {
@@ -3062,6 +3124,72 @@ describe('shared status SVGs', () => {
     }
     expect(icon).not.toContain('<circle');
   });
+});
+
+describe('Visual View snapshot navigation', () => {
+  it('lays out the moved-node switch as a labeled horizontal row', () => {
+    const ui = browserHelpers();
+    const html = ui.visualMarkup({ id: 'p' }, { summary: {} });
+    expect(html).toContain('Only show selected move');
+    expect(html).toContain(
+      'Show old and new positions only for the selected moved node, hiding other moved nodes&#39; position markers'
+    );
+    expect(html).not.toContain('Selected node positions only');
+    expect(pageStyles()).toMatch(
+      /\.visual-move-toggle \{[^}]*flex-direction: row;[^}]*align-items: center;[^}]*flex-shrink: 0;[^}]*padding: 10px 14px;[^}]*border-bottom: 1px solid #dce3e8;[^}]*white-space: nowrap;/
+    );
+  });
+
+  it.each(['approved', 'rejected', 'withdrawn'])(
+    'renders snapshot controls for %s and live links for open proposals',
+    status => {
+      const ui = browserHelpers();
+      const entries = {
+        removed: [{ id: 'removed', type: 'function' }],
+        moved: [{ id: 'moved', type: 'function', before: { x: 1, y: 2 }, after: { x: 3, y: 4 } }],
+        modified: [{ id: 'modified', type: 'function', changes: [] }],
+      };
+      const diff = { summary: { removed: 1, moved: 1, modified: 1 }, ...entries };
+      const nodes = Object.fromEntries(
+        Object.keys(entries).map(kind => [entries[kind as keyof typeof entries][0].id, { kind }])
+      );
+      const closed = { id: 'p', status, flowLabel: 'Example flow', payload: { flowId: 'tab' } };
+      const html = ui.renderHumanDiff(diff, 'split', closed, nodes);
+      for (const id of Object.keys(nodes))
+        expect(html).toContain('data-snapshot-focus="' + id + '"');
+      expect(html).toContain(
+        'title="Select and center this node in the saved snapshot">Focus in snapshot</button>'
+      );
+      expect(html).not.toMatch(/href="[^" ]*\/#node\/|data-reveal-|node-red-editor/);
+      const drawer = ui.renderVisualNodeDrawer(
+        { id: 'removed', kind: 'removed', type: 'function', name: 'Removed' },
+        closed,
+        diff,
+        nodes
+      );
+      expect(drawer).toContain('data-snapshot-focus="removed"');
+      expect(drawer).not.toMatch(/href="[^" ]*\/#node\/|data-reveal-|node-red-editor/);
+      expect(ui.renderHumanDiff(diff, 'split', closed)).not.toContain('Focus in snapshot');
+      const card = ui.renderProposalCard(closed);
+      expect(card).not.toMatch(/data-reveal-kind="flow"|node-red-editor/);
+      for (const openStatus of ['pending', 'conflict']) {
+        const open = { ...closed, status: openStatus };
+        const live = ui.renderHumanDiff(diff, 'split', open, nodes);
+        expect(live.match(/Show in editor/g)).toHaveLength(3);
+        expect(live).toContain('href="/#node/removed"');
+        expect(live).toContain('data-reveal-kind="node"');
+        expect(
+          ui.renderVisualNodeDrawer(
+            { id: 'removed', kind: 'removed', type: 'function', name: 'Removed' },
+            open,
+            diff,
+            nodes
+          )
+        ).toContain('href="/#node/removed"');
+        expect(ui.renderProposalCard(open)).toContain('data-reveal-kind="flow"');
+      }
+    }
+  );
 });
 
 describe('Visual View node drawer', () => {

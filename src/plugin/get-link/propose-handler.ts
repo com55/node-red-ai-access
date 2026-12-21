@@ -23,7 +23,7 @@ import {
   presentOptionsFor,
   presentProposalForApi,
 } from '../proposal-present.js';
-import { expireByTtl } from '../proposal-sync.js';
+import { syncOpenProposals } from '../proposal-sync.js';
 import { sendCaughtRouteError } from '../route-errors.js';
 import type { AuthenticatedRequest } from '../types.js';
 
@@ -367,7 +367,7 @@ export function getLinkProposeHandler(
         ...presentProposalForApi(proposal, { ...presentOpts, include }),
         mine: true,
       };
-      const autoClosedCount = expireByTtl(proposalStore);
+      const autoClosedCount = (await syncOpenProposals(proposalStore, flowAdapter)).expired;
       const conflicts = findConflictingProposals(
         proposalStore,
         proposalStore.get(proposal.id),

@@ -67,9 +67,11 @@ import {
   type ProposalService,
 } from './proposal-service.js';
 import {
+  captureClosedFlow,
   expireByTtl,
   rebaseOpenProposalsWith,
   syncOneProposal,
+  syncOpenProposals,
   tryRawLive,
 } from './proposal-sync.js';
 import { sendCaughtRouteError } from './route-errors.js';
@@ -140,7 +142,7 @@ export function createProposalHandler(
         presentOpts,
         nodeTypesAdapter
       );
-      const autoClosedCount = expireByTtl(store);
+      const autoClosedCount = (await syncOpenProposals(store, adapter)).expired;
       const conflicts = findConflictingProposals(store, store.get(proposal.id), req.accessLink.id);
       const warnings = proposal.warnings;
       res.status(201).json({
@@ -424,7 +426,7 @@ export function confirmProposalLiveCheckedHandler(
 }
 
 export function rejectProposalHandler(service: ProposalService, httpAdminRoot?: string) {
-  return (req: AuthenticatedRequest, res: Response): void => {
+  return async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     const id = req.params.id;
     if (typeof id !== 'string' || id.length === 0) {
       res.status(400).json({ error: 'Missing proposal id' });
@@ -434,7 +436,7 @@ export function rejectProposalHandler(service: ProposalService, httpAdminRoot?: 
     const reason = typeof body.reason === 'string' ? body.reason : 'Rejected by admin';
     try {
       const proposal = presentProposal(
-        service.reject(id, adminActor(req), reason),
+        await service.rejectWithSnapshot(id, adminActor(req), reason),
         presentOptionsFor(req, httpAdminRoot)
       );
       res.json(proposal);
@@ -460,9 +462,10 @@ export function rejectProposalHandler(service: ProposalService, httpAdminRoot?: 
 export function withdrawProposalHandler(
   store: ProposalStore,
   audit: AuditLog,
-  httpAdminRoot?: string
+  httpAdminRoot?: string,
+  adapter?: FlowAdapter
 ) {
-  return (req: AuthenticatedRequest, res: Response): void => {
+  return async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     const id = req.params.id;
     if (typeof id !== 'string' || id.length === 0) {
       res.status(400).json({ error: 'Missing proposal id', code: 'missing_proposal_id' });
@@ -472,6 +475,7 @@ export function withdrawProposalHandler(
     const presentOpts = presentOptionsFor(req, httpAdminRoot);
     const include = resolveIncludeFromQuery(req.query);
     try {
+      const closedFlow = adapter ? await captureClosedFlow(store, adapter, id) : undefined;
       if (!req.accessLink) {
         const withdrawn = withdrawProposalAsActor(
           store,
@@ -479,7 +483,8 @@ export function withdrawProposalHandler(
           adminActor(req),
           id,
           body.reason,
-          presentOpts
+          presentOpts,
+          closedFlow
         );
         res.json(presentProposalForApi(withdrawn, { ...presentOpts, include }));
         return;
@@ -490,7 +495,8 @@ export function withdrawProposalHandler(
         req.accessLink,
         id,
         body.reason,
-        presentOpts
+        presentOpts,
+        closedFlow
       );
       res.json(
         presentAccessibleProposalForApi(store, req.accessLink, withdrawn, {
@@ -675,7 +681,7 @@ export function recheckProposalHandler(
 ) {
   return async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
-      expireByTtl(store);
+      await syncOpenProposals(store, adapter);
       let proposal = store.get(String(req.params.id));
       const live = await tryRawLive(adapter);
       if (live && isOpenProposalStatus(proposal.status))

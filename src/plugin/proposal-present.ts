@@ -110,6 +110,7 @@ export interface PresentedProposalApi {
   };
   payload?: Proposal['payload'];
   baseFlow?: Proposal['baseFlow'];
+  closedFlow?: Proposal['closedFlow'];
   rebase?: Proposal['rebase'];
   aiConflictOverrides?: Proposal['aiConflictOverrides'];
   conflictChoice?: PresentedConflictChoice;
@@ -789,6 +790,7 @@ export function presentProposalForApi(
   if (include.has('baseFlow') && full.baseFlow !== undefined) {
     lean.baseFlow = full.baseFlow;
   }
+  if (include.has('closedFlow') && full.closedFlow !== undefined) lean.closedFlow = full.closedFlow;
   if (full.warnings && full.warnings.length > 0) {
     lean.warnings = full.warnings;
   }

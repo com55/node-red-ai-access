@@ -460,7 +460,8 @@ export function withdrawMyProposal(
   accessLink: AccessLinkAuthInfo,
   id: string,
   reason: unknown,
-  presentOptions: PresentProposalOptions = {}
+  presentOptions: PresentProposalOptions = {},
+  closedFlow?: Proposal['closedFlow']
 ): PresentedProposalWithMine {
   if (!id) {
     throw new AiOpsValidationError('Missing proposal id', 'missing_proposal_id');
@@ -485,7 +486,8 @@ export function withdrawMyProposal(
       accessLinkActor(accessLink),
       id,
       reason,
-      presentOptions
+      presentOptions,
+      closedFlow
     ),
     mine: true,
   };
@@ -498,7 +500,8 @@ export function withdrawProposalAsActor(
   actor: ProposalDecisionBy,
   id: string,
   reason: unknown,
-  presentOptions: PresentProposalOptions = {}
+  presentOptions: PresentProposalOptions = {},
+  closedFlow?: Proposal['closedFlow']
 ): PresentedProposal {
   const proposal = store.get(id);
   if (actor.kind === 'access-link' && proposalOwnerId(proposal.createdBy) !== actor.linkId) {
@@ -510,7 +513,7 @@ export function withdrawProposalAsActor(
       : actor.kind === 'admin'
         ? 'Withdrawn by administrator (token recovery)'
         : 'Withdrawn by access link';
-  const withdrawn = store.markWithdrawn(id, actor, cleaned);
+  const withdrawn = store.markWithdrawn(id, actor, cleaned, closedFlow);
   const presented = presentProposal(redactProposalForAi(withdrawn), presentOptions);
   audit.append('proposal.withdrawn', actor, {
     proposalId: id,
