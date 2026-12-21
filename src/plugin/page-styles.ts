@@ -1372,17 +1372,13 @@ main { max-width: 1600px; padding: 25px 30px 50px; }
 .visual-canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; user-select: none; }
 .visual-canvas:active { cursor: grabbing; }
 .visual-node text { font-family: Arial, Helvetica, sans-serif; }
-.visual-node.changed, .visual-run, .visual-collapse { cursor: pointer; }
+.visual-node.changed { cursor: pointer; }
 .visual-node:focus-visible, .visual-group:focus-visible { outline: none; }
 .context-node { opacity: .55; }
 .context-node svg { filter: grayscale(1); }
-.visual-layout { position: absolute; right: 14px; top: 12px; display: flex; }
-.visual-layout button, .visual-tools button, .visual-show-all { background: var(--card); border: 1px solid var(--line); font: inherit; font-size: 12px; padding: 5px 9px; cursor: pointer; border-radius: 5px; }
+.visual-tools button, .visual-show-all { background: var(--card); border: 1px solid var(--line); font: inherit; font-size: 12px; padding: 5px 9px; cursor: pointer; border-radius: 5px; }
 /* Paint the outer ring over adjacent toolbar buttons. */
-.visual-layout button:focus-visible, .visual-tools button:focus-visible { position: relative; z-index: 1; }
-.visual-layout button:first-child { border-radius: 5px 0 0 5px; }
-.visual-layout button:last-child { border-radius: 0 5px 5px 0; border-left: 0; }
-.visual-layout button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.visual-tools button:focus-visible { position: relative; z-index: 1; }
 .visual-canvas-note { position: absolute; left: 18px; top: 16px; color: #7a8790; font-size: 11px; pointer-events: none; line-height: 1.6; }
 .visual-pan-hint { position: absolute; bottom: 20px; left: 18px; color: #6b7986; font-size: 11px; pointer-events: none; }
 .visual-tools { position: absolute; right: 14px; bottom: 15px; display: flex; gap: 4px; align-items: center; }

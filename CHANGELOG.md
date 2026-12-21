@@ -128,6 +128,21 @@ and this project adheres to
 - Make the dashboard and editor sidebar MCP OAuth controls accessible toggle
   switches.
 
+## [0.2.0-beta.19] - 2026-12-21
+
+- Remove the Visual View Compact layout mode and its layout toggle. Visual View
+  now always draws nodes at their Editor positions.
+- Fix Editor positions so moved nodes are drawn at the positions proposed by the
+  proposal instead of their live positions, which could overlap newly added
+  nodes.
+- Replace the "Only show selected move" toggle with "Show all original
+  positions". By default only the selected moved node's original position and
+  move arrow are shown; enabling the toggle shows them for every moved node.
+- Frame both the original and the new position when focusing a moved node whose
+  original position is visible.
+- Support CSS named and functional node colours from node metadata, such as
+  `darksalmon` for `exec`, instead of falling back to grey.
+
 ## [0.2.0-beta.18] - 2026-12-21
 
 - Save a server-side `closedFlow` snapshot of the affected flow tab when a

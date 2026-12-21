@@ -41,8 +41,6 @@ describe('dashboard keyboard focus rings in the served CSS', () => {
   });
 
   it('paints canvas toolbar focus rings above adjacent buttons', () => {
-    expect(css).toContain(
-      '.visual-layout button:focus-visible, .visual-tools button:focus-visible { position: relative; z-index: 1; }'
-    );
+    expect(css).toContain('.visual-tools button:focus-visible { position: relative; z-index: 1; }');
   });
 });

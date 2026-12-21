@@ -2,7 +2,12 @@
 export function pageClientVisualGeometryScript(): string {
   return `
 
-  function visualFocusTarget(node, w, h, topInset) {
+  function visualFocusTarget(node, w, h, topInset, includeOriginal) {
+    if (includeOriginal && node.old) {
+      var left = Math.min(node.px, node.old.x) - node.w / 2, right = Math.max(node.px, node.old.x) + node.w / 2;
+      var topEdge = Math.min(node.py, node.old.y) - node.h / 2, bottom = Math.max(node.py, node.old.y) + node.h / 2;
+      node = { px: (left + right) / 2, py: (topEdge + bottom) / 2, w: right - left, h: bottom - topEdge };
+    }
     if (topInset === undefined) topInset = 48;
     var availableHeight = h - topInset - 48;
     var widthZoom = node.w > 0 && isFinite(node.w) ? 0.6 * w / node.w : Infinity;
@@ -193,61 +198,11 @@ export function pageClientVisualGeometryScript(): string {
     }
     return units * 14 / 2048;
   }
-  // Pure geometry: the pill centre is the fixed point at the current zoom.
-  function visualRunGeometry(widths, anchor, mode, gap) {
-    gap = gap == null ? 65 : gap;
-    var centres = [0];
-    for (var i = 1; i < widths.length; i += 1) centres.push(centres[i - 1] + widths[i - 1] / 2 + gap + widths[i] / 2);
-    var focus = mode === 'leading' ? centres[centres.length - 1] : mode === 'trailing' ? 0 :
-      widths.length % 2 ? centres[(widths.length - 1) / 2] :
-      (centres[0] - widths[0] / 2 + centres[centres.length - 1] + widths[widths.length - 1] / 2) / 2;
-    return centres.map(function (x) { return x + anchor - focus; });
-  }
-  function visualShiftPositions(graph, state, ids, delta) {
-    var moved = Object.create(null);
-    ids.forEach(function (id) { moved[id] = true; });
-    graph.runs.forEach(function (run) {
-      if (moved[run.id]) run.ids.forEach(function (id) { moved[id] = true; });
-      if (moved[run.id] || run.ids.every(function (id) { return moved[id]; })) {
-        if (!moved[run.id] && state.positions[run.id]) state.positions[run.id].x += delta;
-        if (state.anchors[run.id]) state.anchors[run.id].x += delta;
-      }
-    });
-    Object.keys(moved).forEach(function (id) { if (state.positions[id]) state.positions[id].x += delta; });
-  }
-  function visualToggleRun(graph, state, visible, id) {
-      var run = graph.runs.filter(function (r) { return r.id === id; })[0];
-      if (!run) return;
-      visible.nodes.forEach(function (n) { state.positions[n.id] = { x: n.px, y: n.py }; });
-      if (state.expanded[id]) {
-        (state.displacements[id] || []).forEach(function (part) {
-          visualShiftPositions(graph, state, part.ids, -part.delta);
-        });
-        state.positions[id] = { x: state.anchors[id].x, y: state.anchors[id].y };
-        delete state.expanded[id]; delete state.displacements[id];
-      } else {
-        var pill = visible.byId[id], mode = run.left && run.right ? 'middle' : run.right ? 'leading' : 'trailing';
-        state.anchors[id] = { x: pill.px, y: pill.py };
-        var centres = visualRunGeometry(run.ids.map(function (nid) { return graph.byId[nid].w; }), pill.px, mode);
-        run.ids.forEach(function (nid, i) { state.positions[nid] = { x: centres[i], y: pill.py }; });
-        var start = centres[0] - graph.byId[run.ids[0]].w / 2;
-        var end = centres[centres.length - 1] + graph.byId[run.ids[run.ids.length - 1]].w / 2;
-        var left = visible.nodes.filter(function (n) { return n.id !== id && n.px < pill.px; });
-        var right = visible.nodes.filter(function (n) { return n.id !== id && n.px >= pill.px; });
-        var dl = Math.max.apply(null, [0].concat(left.map(function (n) { return n.px + n.w / 2 + 65 - start; })));
-        var dr = Math.max.apply(null, [0].concat(right.map(function (n) { return end + 65 - (n.px - n.w / 2); })));
-        if (mode === 'middle') dl = dr = Math.max(dl, dr);
-        var parts = [{ ids: left.map(function (n) { return n.id; }), delta: -dl }, { ids: right.map(function (n) { return n.id; }), delta: dr }];
-        parts.forEach(function (part) { visualShiftPositions(graph, state, part.ids, part.delta); });
-        state.displacements[id] = parts;
-        state.expanded[id] = true;
-      }
-    }
   function visualPointerMoved(start, point) {
     return Math.pow(point.x - start.x, 2) + Math.pow(point.y - start.y, 2) > 16;
   }
   function visualMoveOutlinePad(selected) { return selected ? 5.875 : 5; }
-  function visualShowMove(n, state) { return n.moved && (!state.selectedMoveOnly || n.id === state.selected); }
+  function visualShowMove(n, state) { return n.moved && (state.showAllOriginalPositions || n.id === state.selected); }
   function visualMoveGeometry(old, next, width, height, pad) {
     pad = pad == null ? visualMoveOutlinePad(false) : pad;
     var dx = next.x - old.x, dy = next.y - old.y;
@@ -281,7 +236,7 @@ function pageClientVisualGraphScript(): string {
   document.addEventListener('keydown', visualDetailsEscape, true);
   var visualStates = {};
   var visualTypeMetadata = {};
-  var visualColors = { inject: '#a6bbcf', function: '#fdd0a2', template: '#f3b567', debug: '#87a980', change: '#E2D96E', switch: '#E2D96E', 'http in': '#e7e7ae', 'http response': '#e7e7ae', comment: '#fff' };
+  var visualColors = { inject: '#a6bbcf', function: '#fdd0a2', template: '#f3b567', debug: '#87a980', change: '#E2D96E', switch: '#E2D96E', 'http in': '#e7e7ae', 'http response': '#e7e7ae', comment: '#fff', exec: 'lightsalmon', file: 'BurlyWood', 'file in': 'BurlyWood', 'file out': 'BurlyWood', watch: 'BurlyWood', rbe: '#E2D96E', range: '#E2D96E', split: '#E2D96E', join: '#E2D96E', sort: '#E2D96E', batch: '#E2D96E', 'tcp in': 'Silver', 'tcp out': 'Silver', 'tcp request': 'Silver', 'udp in': 'Silver', 'udp out': 'Silver', delay: '#E6E0F8', trigger: '#E6E0F8', 'link in': '#ddd', 'link out': '#ddd', 'link call': '#ddd' };
   var visualStatusColors = { added: '#2a9d4a', removed: '#c65353', modified: '#2f6fed', moved: '#7a6fb0', conflict: '#dc9419' };
   function visualEditorType(raw) {
     try {
@@ -378,9 +333,13 @@ function pageClientVisualGraphScript(): string {
       return proposed[id] && visualFinite(proposed[id][axis]) ? proposed[id][axis] : base && base[id] && base[id][axis];
     }
     return function (id, axis, fallback) {
-      if (live[id]) return visualFinite(live[id][axis]) ? live[id][axis] : fallback;
-      // Removed nodes retain their base centre. Only proposed additions are translated.
+      // Removed nodes retain their base centre.
       if (!proposed[id]) return fallback;
+      if (live[id]) {
+        if (base && base[id] && visualFinite(base[id][axis]) && visualFinite(proposed[id][axis]) && proposed[id][axis] !== base[id][axis] && live[id][axis] === base[id][axis]) return proposed[id][axis];
+        return visualFinite(live[id][axis]) ? live[id][axis] : fallback;
+      }
+      // Only proposed additions are translated.
       var offset = offsets[axis], nearest = Infinity;
       if (base) (neighbours[id] || []).forEach(function (other) {
         if (!base[other] || !live[other] || !visualFinite(base[other][axis]) || !visualFinite(live[other][axis])) return;
@@ -428,8 +387,7 @@ function pageClientVisualGraphScript(): string {
         w: width, h: Math.max(30, renderedOutputs * 15), outputs: renderedOutputs, hiddenOutputs: outputs - renderedOutputs,
         input: input, icon: icon, module: meta.module, align: align,
         editorMerged: !!(live[id] && old && JSON.stringify(live[id]) !== JSON.stringify(old)),
-        color: /^#[0-9a-f]{3,8}$/i.test(meta.color || '') ? meta.color : (Object.prototype.hasOwnProperty.call(visualColors, raw.type) ? visualColors[raw.type] : '#d6dadd'),
-        compactX: x, compactY: y,
+        color: /^(?:#[0-9a-f]{3,8}|[a-z]{3,24})$/i.test(meta.color || '') ? meta.color : (Object.prototype.hasOwnProperty.call(visualColors, raw.type) ? visualColors[raw.type] : '#d6dadd'),
         x: editorPosition ? editorPosition(id, 'x', x) : x,
         y: editorPosition ? editorPosition(id, 'y', y) : y,
         moved: !!(kinds[id] && old && (old.x !== raw.x || old.y !== raw.y) && (typeof old.x === 'number' && typeof old.y === 'number')) };
@@ -478,156 +436,16 @@ function pageClientVisualGraphScript(): string {
       if (next && !related[next]) { related[next] = true; queue.push(next); }
     });
     if (queue.length || groups.some(function (group) { return group.kind; })) { nodes = nodes.filter(function (n) { return related[n.id]; }); edges = edges.filter(function (e) { return related[e.from] && related[e.to]; }); }
-    var incoming = Object.create(null), outgoing = Object.create(null);
-    nodes.forEach(function (n) { incoming[n.id] = []; outgoing[n.id] = []; });
-    edges.forEach(function (e) {
-      if (outgoing[e.from].indexOf(e.to) < 0) outgoing[e.from].push(e.to);
-      if (incoming[e.to].indexOf(e.from) < 0) incoming[e.to].push(e.from);
-    });
-    var assigned = Object.create(null), runs = [];
-    function eligible(id) { return byId[id] && !byId[id].kind && incoming[id].length <= 1 && outgoing[id].length <= 1; }
-    nodes.forEach(function (n) {
-      if (!eligible(n.id) || assigned[n.id]) return;
-      // Walk backward to the beginning of this unchanged chain, guarding cycles.
-      var first = n.id, visited = Object.create(null);
-      while (incoming[first].length === 1 && eligible(incoming[first][0]) && !visited[incoming[first][0]]) {
-        visited[first] = true; first = incoming[first][0];
-      }
-      var ids = [], cursor = first;
-      while (eligible(cursor) && !assigned[cursor]) {
-        assigned[cursor] = true; ids.push(cursor);
-        cursor = outgoing[cursor][0];
-        if (!cursor) break;
-      }
-      if (ids.length >= 2) {
-        runs.push({ id: 'run-' + first, ids: ids, left: incoming[ids[0]].length > 0, right: outgoing[ids[ids.length - 1]].length > 0 });
-      }
-    });
     groups.forEach(function (group) { byId[group.id] = group; });
-    return { nodes: nodes, byId: byId, edges: edges, runs: runs, groups: groups };
+    return { nodes: nodes, byId: byId, edges: edges, groups: groups };
   }
-  // Give each ordered source-to-sink path a row. A node spanning several paths
-  // sits midway between its first and last row, including nested diamonds.
-  function visualCompactLanes(component, edges, rank, queue, byId, liveOrder) {
-    var forward = Object.create(null), parents = Object.create(null), finished = Object.create(null);
-    var bounds = Object.create(null), lanes = Object.create(null), row = 0;
-    component.forEach(function (n) { forward[n.id] = []; parents[n.id] = 0; });
-    queue.forEach(function (id) { finished[id] = true; });
-    edges.forEach(function (e) {
-      if (!forward[e.from] || !forward[e.to] || !finished[e.from] || !finished[e.to] || rank[e.to] <= rank[e.from]) return;
-      forward[e.from].push(e); parents[e.to] += 1;
-    });
-    component.forEach(function (n) {
-      function kindOrder(e) { return e.kind === 'removed' ? 0 : e.kind === 'added' ? 2 : 1; }
-      forward[n.id].sort(function (a, b) { return kindOrder(a) - kindOrder(b) || a.port - b.port || liveOrder(byId[a.to], byId[b.to]); });
-    });
-    function visit(id, path) {
-      var next = path.concat(id);
-      if (forward[id].length && row < 4096) {
-        forward[id].forEach(function (e) { visit(e.to, next); });
-      } else {
-        next.forEach(function (item) {
-          if (!bounds[item]) bounds[item] = [row, row];
-          bounds[item][1] = row;
-        });
-        row += 1;
-      }
-    }
-    component.filter(function (n) { return !parents[n.id]; }).forEach(function (n) { visit(n.id, []); });
-    // A path limit prevents exponential work in heavily cross-connected flows.
-    component.forEach(function (n) { if (!bounds[n.id]) visit(n.id, []); });
-    component.forEach(function (n) { lanes[n.id] = (bounds[n.id][0] + bounds[n.id][1]) / 2; });
-    // Cross-connected paths can have coincident centres at one rank. Pack those
-    // nodes in their existing order without allowing their boxes to overlap.
-    var levels = Object.create(null);
-    component.forEach(function (n) { (levels[rank[n.id]] = levels[rank[n.id]] || []).push(n); });
-    Object.keys(levels).forEach(function (level) {
-      levels[level].sort(function (a, b) { return lanes[a.id] - lanes[b.id] || liveOrder(a, b); });
-      levels[level].forEach(function (n, i, nodes) {
-        if (i) lanes[n.id] = Math.max(lanes[n.id], lanes[nodes[i - 1].id] + 1);
-      });
-    });
-    return lanes;
+  function visualVisible(graph) {
+    var nodes = graph.nodes.slice().sort(function (a, b) { return a.x - b.x || a.y - b.y || a.id.localeCompare(b.id); });
+    var byId = Object.create(null);
+    nodes.forEach(function (n) { n.px = n.x; n.py = n.y; byId[n.id] = n; });
+    return { nodes: nodes, edges: graph.edges, byId: byId };
   }
-  function visualVisible(graph, state) {
-    var replacement = Object.create(null), nodes = [], byId = Object.create(null);
-    graph.runs.forEach(function (run) {
-      if (state.expanded[run.id] || state.layout === 'editor') return;
-      run.ids.forEach(function (id) { replacement[id] = run.id; });
-      var first = graph.byId[run.ids[0]];
-      nodes.push({ id: run.id, name: '… ' + run.ids.length + ' nodes', run: run, w: 110, h: 30, x: first.x, y: first.y, compactX: first.compactX, compactY: first.compactY, outputs: 1 });
-    });
-    graph.nodes.forEach(function (n) { if (!replacement[n.id]) nodes.push(n); });
-    nodes.sort(function (a, b) {
-      return (state.layout === 'editor' ? a.x - b.x || a.y - b.y : a.compactX - b.compactX || a.compactY - b.compactY) || a.id.localeCompare(b.id);
-    });
-    nodes.forEach(function (n) { byId[n.id] = n; });
-    var edges = [], seen = Object.create(null);
-    graph.edges.forEach(function (e) {
-      var from = replacement[e.from] || e.from, to = replacement[e.to] || e.to, key = from + ':' + to + ':' + e.port;
-      if (from === to || seen[key]) return;
-      seen[key] = true; edges.push({ from: from, to: to, port: e.port, kind: e.kind });
-    });
-    if (state.layout === 'editor') {
-      nodes.forEach(function (n) { n.px = n.x; n.py = n.y; });
-    } else {
-      var adjacent = Object.create(null), outgoing = Object.create(null), incoming = Object.create(null);
-      nodes.forEach(function (n) { adjacent[n.id] = []; outgoing[n.id] = []; incoming[n.id] = 0; });
-      edges.forEach(function (e) {
-        adjacent[e.from].push(e.to); adjacent[e.to].push(e.from);
-        outgoing[e.from].push(e.to); incoming[e.to] += 1;
-      });
-      function liveOrder(a, b) { return a.y - b.y || a.x - b.x || a.id.localeCompare(b.id); }
-      var visited = Object.create(null), components = [];
-      nodes.forEach(function (n) {
-        if (visited[n.id]) return;
-        var ids = [n.id], component = [];
-        visited[n.id] = true;
-        for (var i = 0; i < ids.length; i += 1) {
-          component.push(byId[ids[i]]);
-          adjacent[ids[i]].forEach(function (id) { if (!visited[id]) { visited[id] = true; ids.push(id); } });
-        }
-        component.sort(liveOrder);
-        components.push(component);
-      });
-      components.sort(function (a, b) {
-        var ay = Math.min.apply(null, a.map(function (n) { return n.y; })), by = Math.min.apply(null, b.map(function (n) { return n.y; }));
-        var ax = Math.min.apply(null, a.map(function (n) { return n.x; })), bx = Math.min.apply(null, b.map(function (n) { return n.x; }));
-        var aid = a.map(function (n) { return n.id; }).sort()[0], bid = b.map(function (n) { return n.id; }).sort()[0];
-        return ay - by || ax - bx || aid.localeCompare(bid);
-      });
-      var top = 110;
-      components.forEach(function (component) {
-        var rank = Object.create(null), degree = Object.create(null), queued = Object.create(null), queue = [], widths = Object.create(null), offsets = [80];
-        function enqueue(id) { queued[id] = true; queue.push(id); }
-        component.forEach(function (n) { rank[n.id] = 0; degree[n.id] = incoming[n.id]; if (!degree[n.id]) enqueue(n.id); });
-        for (var i = 0; i < component.length; i += 1) {
-          if (i === queue.length) {
-            var remaining = component.filter(function (n) { return !queued[n.id]; });
-            remaining.sort(function (a, b) { return rank[b.id] - rank[a.id] || liveOrder(a, b); });
-            enqueue(remaining[0].id);
-          }
-          outgoing[queue[i]].forEach(function (id) {
-            if (queued[id]) return;
-            rank[id] = Math.max(rank[id], rank[queue[i]] + 1);
-            degree[id] -= 1; if (!degree[id]) enqueue(id);
-          });
-        }
-        component.forEach(function (n) { widths[rank[n.id]] = Math.max(widths[rank[n.id]] || 0, n.w); });
-        for (var r = 1; r <= component.length; r += 1) offsets[r] = offsets[r - 1] + (widths[r - 1] || 100) / 2 + 65 + (widths[r] || 100) / 2;
-        var lane = visualCompactLanes(component, edges, rank, queue, byId, liveOrder);
-        var values = component.map(function (n) { return lane[n.id]; });
-        var minLane = Math.min.apply(null, values), maxLane = Math.max.apply(null, values);
-        component.forEach(function (n) {
-          var pos = state.positions[n.id];
-          n.px = pos ? pos.x : offsets[rank[n.id]];
-          n.py = pos ? pos.y : top + (lane[n.id] - minLane) * 85;
-        });
-        top += (maxLane - minLane + 1) * 85;
-      });
-    }
-    return { nodes: nodes, edges: edges, byId: byId };
-  }
+
 `;
 }
 
@@ -647,7 +465,7 @@ function pageClientVisualRenderScript(): string {
       }
       collect(group);
       var nodes = visible.nodes.filter(function (node) {
-        return members[node.id] || (node.run && node.run.ids.some(function (id) { return members[id]; }));
+        return members[node.id];
       });
       if (!nodes.length) return null;
       var left = Math.min.apply(null, nodes.map(function (n) { return n.px - n.w / 2; })) - 18;
@@ -774,9 +592,6 @@ function pageClientVisualRenderScript(): string {
     if (!ghost && n.kind) svg += visualCanvasBadges(n, width, 0);
     return svg + '</g>';
   }
-  function visualPill(id, label, x, y, collapse) {
-    return '<g class="' + (collapse ? 'visual-collapse' : 'visual-run') + '" role="button" tabindex="0" data-visual-run="' + esc(id) + '" aria-label="' + esc(label) + '" transform="translate(' + (x - 55) + ',' + (y - 15) + ')"><rect width="110" height="30" rx="15" fill="#f1f3f4" stroke="#999" stroke-dasharray="5,4"/><text x="55" y="15" text-anchor="middle" dominant-baseline="central" font-size="13" fill="#53616c">' + esc(label) + '</text></g>';
-  }
   function visualDrawer(eyebrow, title, subtitle, body) {
     return '<section class="drawer" aria-label="Node change details"><div class="drawerhead"><div>' +
       '<div class="visual-eyebrow">' + esc(eyebrow) + '</div><h2>' + esc(title) + '</h2>' +
@@ -819,9 +634,9 @@ function pageClientVisualRenderScript(): string {
       '<div class="visual-body"><div class="visual-canvas-wrap"><svg class="visual-canvas" aria-label="Node-RED proposal flow"><defs>' + ['conflict', 'modified', 'moved', 'added', 'removed'].map(function (kind) {
         return '<filter id="halo-' + kind + '-selected" x="-50%" y="-150%" width="200%" height="400%"><feGaussianBlur in="SourceAlpha" stdDeviation="8" result="blur"/><feFlood flood-color="' + visualStatusColors[kind] + '" flood-opacity="0.8"/><feComposite in2="blur" operator="in"/></filter>';
       }).join('') + '<pattern id="visual-grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#eee"/></pattern></defs><rect width="100%" height="100%" fill="url(#visual-grid)"/><g class="visual-viewport"></g></svg>' +
-      '<div class="visual-layout" role="group" aria-label="Layout mode"><button type="button" data-visual-layout="compact">Compact</button><button type="button" data-visual-layout="editor">Editor positions</button></div><div class="visual-canvas-note">READ-ONLY PREVIEW<br>Proposed flow · changes highlighted</div>' +
+      '<div class="visual-canvas-note">READ-ONLY PREVIEW<br>Proposed flow · changes highlighted</div>' +
       '<span class="visual-pan-hint">Drag to pan' + (touchHint ? '' : ' · Ctrl / ⌘ + scroll to zoom') + '</span><div class="visual-tools"><span class="visual-zoom"></span><button type="button" data-visual-zoom="out" aria-label="Zoom out">−</button><button type="button" data-visual-zoom="in" aria-label="Zoom in">+</button><button type="button" data-visual-zoom="fit">⌗ Fit</button></div></div>' +
-      '<aside class="visual-changed-list"><div class="visual-list-head"><strong>Changed items <span class="visual-list-count"></span></strong></div><label class="visual-move-toggle" title="Show old and new positions only for the selected moved node, hiding other moved nodes&#39; position markers"><input type="checkbox" role="switch" data-visual-selected-move> Only show selected move</label><div class="visual-node-list"></div><p>Related nodes are shown only on the canvas</p></aside></div><div class="detailregion proposal-diff" data-diff-for="' + esc(p.id) + '">' + visualEmptyDetail() + '</div></section>';
+      '<aside class="visual-changed-list"><div class="visual-list-head"><strong>Changed items <span class="visual-list-count"></span></strong></div><label class="visual-move-toggle" title="Show original positions and move arrows for all moved nodes, not only the selected node"><input type="checkbox" role="switch" data-visual-show-all-original> Show all original positions</label><div class="visual-node-list"></div><p>Related nodes are shown only on the canvas</p></aside></div><div class="detailregion proposal-diff" data-diff-for="' + esc(p.id) + '">' + visualEmptyDetail() + '</div></section>';
   }
 `;
 }
@@ -837,9 +652,7 @@ function pageClientVisualInteractionScript(): string {
     }
     var state = visualStates[p.id];
     if (!state) {
-      var layout = 'compact';
-      try { if (localStorage.getItem('ai-access.visual-view-layout') === 'editor') layout = 'editor'; } catch (e) {}
-      state = visualStates[p.id] = { layout: layout, expanded: Object.create(null), positions: Object.create(null), displacements: Object.create(null), anchors: Object.create(null), view: { x: 0, y: 0, k: 1 }, selected: '', fitted: false };
+      state = visualStates[p.id] = { showAllOriginalPositions: false, view: { x: 0, y: 0, k: 1 }, selected: '', fitted: false };
     }
     if (state.resizeObserver) state.resizeObserver.disconnect();
     if (state.focusAnimation != null) { cancelAnimationFrame(state.focusAnimation); state.focusAnimation = null; }
@@ -851,18 +664,16 @@ function pageClientVisualInteractionScript(): string {
       host.querySelector('.visual-zoom').textContent = Math.round(state.view.k * 100) + '%';
     }
     function paint() {
-      visible = visualVisible(graph, state);
+      visible = visualVisible(graph);
       var html = visualGroupBoxes(visible, graph.groups).map(function (box) { return visualGroupMarkup(box, state); }).join('');
-      if (state.layout === 'editor') {
-        graph.nodes.forEach(function (n) { if (visualShowMove(n, state)) html += visualNodeSvg(n, state, true); });
-        graph.nodes.forEach(function (n) {
-          if (!visualShowMove(n, state)) return;
-          var arrow = visualMoveGeometry(n.old, { x: n.px, y: n.py }, n.w, n.h, visualMoveOutlinePad(state.selected === n.id));
-          if (!arrow) return;
-          html += '<g class="move-arrow" pointer-events="none"><path d="M' + arrow.start.x + ' ' + arrow.start.y + 'L' + arrow.shaftEnd.x + ' ' + arrow.shaftEnd.y + '" fill="none" stroke="#7a6fb0" stroke-width="2" stroke-dasharray="6,5"/>' +
-            '<path class="move-arrowhead" d="M' + arrow.end.x + ' ' + arrow.end.y + 'L' + arrow.headLeft.x + ' ' + arrow.headLeft.y + 'L' + arrow.headRight.x + ' ' + arrow.headRight.y + 'Z" fill="#7a6fb0"/></g>';
-        });
-      }
+      graph.nodes.forEach(function (n) { if (visualShowMove(n, state)) html += visualNodeSvg(n, state, true); });
+      graph.nodes.forEach(function (n) {
+        if (!visualShowMove(n, state)) return;
+        var arrow = visualMoveGeometry(n.old, { x: n.px, y: n.py }, n.w, n.h, visualMoveOutlinePad(state.selected === n.id));
+        if (!arrow) return;
+        html += '<g class="move-arrow" pointer-events="none"><path d="M' + arrow.start.x + ' ' + arrow.start.y + 'L' + arrow.shaftEnd.x + ' ' + arrow.shaftEnd.y + '" fill="none" stroke="#7a6fb0" stroke-width="2" stroke-dasharray="6,5"/>' +
+          '<path class="move-arrowhead" d="M' + arrow.end.x + ' ' + arrow.end.y + 'L' + arrow.headLeft.x + ' ' + arrow.headLeft.y + 'L' + arrow.headRight.x + ' ' + arrow.headRight.y + 'Z" fill="#7a6fb0"/></g>';
+      });
       visible.edges.forEach(function (e) {
         var from = visible.byId[e.from], to = visible.byId[e.to], x = from.px + from.w / 2, y = from.py + (e.port - ((from.outputs || 1) - 1) / 2) * 13, end = to.px - to.w / 2;
         var d = visualLinkPath(x, y, end, to.py, 1, false);
@@ -872,15 +683,9 @@ function pageClientVisualInteractionScript(): string {
           html += '<g class="visual-removed-wire-mark" pointer-events="none" transform="translate(' + midpoint.x + ',' + midpoint.y + ')"><circle r="8" fill="#fff"/><path d="M-4 -4 L4 4 M4 -4 L-4 4" fill="none" stroke="#c65353" stroke-width="2.5"/></g>';
         }
       });
-      visible.nodes.forEach(function (n) { html += n.run ? visualPill(n.id, n.name, n.px, n.py, false) : visualNodeSvg(n, state, false); });
-      if (state.layout === 'compact') graph.runs.forEach(function (run) {
-        if (!state.expanded[run.id]) return;
-        var anchor = state.anchors[run.id];
-        html += visualPill(run.id, 'Collapse', anchor.x, anchor.y + 53, true);
-      });
+      visible.nodes.forEach(function (n) { html += visualNodeSvg(n, state, false); });
       viewport.innerHTML = html;
-      host.querySelectorAll('[data-visual-layout]').forEach(function (btn) { btn.setAttribute('aria-pressed', btn.getAttribute('data-visual-layout') === state.layout ? 'true' : 'false'); });
-      host.querySelector('[data-visual-selected-move]').checked = !!state.selectedMoveOnly;
+      host.querySelector('[data-visual-show-all-original]').checked = !!state.showAllOriginalPositions;
       var changed = visualChangedItems(graph);
       host.querySelector('.visual-list-count').textContent = '(' + changed.length + ')';
       host.querySelector('.visual-node-list').innerHTML = changed.map(function (n) {
@@ -895,7 +700,7 @@ function pageClientVisualInteractionScript(): string {
     function focusNode(n) {
       cancelFocus();
       var w = wrap.clientWidth || 600, h = wrap.clientHeight || Math.round((typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 500) * 0.7);
-      var start = { x: state.view.x, y: state.view.y, k: state.view.k }, target = visualFocusTarget(n, w, h), began = performance.now();
+      var start = { x: state.view.x, y: state.view.y, k: state.view.k }, target = visualFocusTarget(n, w, h, undefined, visualShowMove(n, state)), began = performance.now();
       function step(now) {
         var t = Math.min(1, (now - began) / 300), ease = visualEaseOutCubic(t);
         ['x', 'y', 'k'].forEach(function (key) { state.view[key] = start[key] + (target[key] - start[key]) * ease; });
@@ -908,7 +713,7 @@ function pageClientVisualInteractionScript(): string {
       cancelFocus();
       var boxes = visible.nodes.map(function (n) { return { x: n.px, y: n.py, w: n.w, h: n.h }; });
       boxes = boxes.concat(visualGroupBoxes(visible, graph.groups));
-      if (state.layout === 'editor') graph.nodes.forEach(function (n) { if (visualShowMove(n, state)) boxes.push({ x: n.old.x, y: n.old.y, w: n.w, h: n.h }); });
+      graph.nodes.forEach(function (n) { if (visualShowMove(n, state)) boxes.push({ x: n.old.x, y: n.old.y, w: n.w, h: n.h }); });
       if (!boxes.length) return;
       var w = wrap.clientWidth || 600, h = wrap.clientHeight || Math.round((typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 500) * 0.7);
       state.view = visualFitView(boxes, w, h);
@@ -923,7 +728,6 @@ function pageClientVisualInteractionScript(): string {
       state.view.k = next;
       transform();
     }
-    function toggleRun(id) { visualToggleRun(graph, state, visible, id); paint(); }
     function detailHost() { return document.querySelector('[data-diff-for="' + p.id + '"]'); }
     function closeDetails() {
       state.selected = ''; state.showAll = false; paint();
@@ -963,11 +767,14 @@ function pageClientVisualInteractionScript(): string {
       } else if (bringIntoView && target) {
         var focused = target;
         var w = wrap.clientWidth || 600, h = wrap.clientHeight || Math.round((typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 500) * 0.7), k = state.view.k;
-        var x = focused.px * k + state.view.x, y = focused.py * k + state.view.y;
-        // Leave nodes that are comfortably visible in place; centre clipped or distant nodes.
-        if (x - focused.w * k / 2 < 48 || x + focused.w * k / 2 > w - 48 || y - focused.h * k / 2 < 48 || y + focused.h * k / 2 > h - 48) {
-          state.view.x = w / 2 - focused.px * k;
-          state.view.y = h / 2 - focused.py * k;
+        function clipped(x, y) {
+          x = x * k + state.view.x; y = y * k + state.view.y;
+          return x - focused.w * k / 2 < 48 || x + focused.w * k / 2 > w - 48 || y - focused.h * k / 2 < 48 || y + focused.h * k / 2 > h - 48;
+        }
+        var showOriginal = visualShowMove(focused, state);
+        if (clipped(focused.px, focused.py) || (showOriginal && clipped(focused.old.x, focused.old.y))) {
+          if (showOriginal) state.view = visualFocusTarget(focused, w, h, undefined, true);
+          else { state.view.x = w / 2 - focused.px * k; state.view.y = h / 2 - focused.py * k; }
           transform();
         }
       }
@@ -1014,7 +821,7 @@ function pageClientVisualEventsScript(): string {
       suppressClick = false;
       drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, vx: state.view.x, vy: state.view.y };
       // Keep real clicks targeted at the node; capture after the drag threshold.
-      if (!ev.target.closest('[data-visual-node], [data-visual-run]')) svg.setPointerCapture(ev.pointerId);
+      if (!ev.target.closest('[data-visual-node]')) svg.setPointerCapture(ev.pointerId);
     });
     svg.addEventListener('pointermove', function (ev) {
       if (!drag || drag.id !== ev.pointerId) return;
@@ -1035,21 +842,9 @@ function pageClientVisualEventsScript(): string {
     host.onclick = function (ev) {
       if (suppressClick && ev.detail !== 0 && ev.target.closest('.visual-canvas')) { suppressClick = false; return; }
       suppressClick = false;
-      if (ev.target.matches('[data-visual-selected-move]')) { state.selectedMoveOnly = ev.target.checked; paint(); return; }
-      var run = ev.target.closest('[data-visual-run]');
-      if (run) { toggleRun(run.getAttribute('data-visual-run')); return; }
+      if (ev.target.matches('[data-visual-show-all-original]')) { state.showAllOriginalPositions = ev.target.checked; paint(); return; }
       var node = ev.target.closest('[data-visual-node]');
       if (node) { selectNode(node.getAttribute('data-visual-node'), true, !!ev.target.closest('.visual-node-list')); return; }
-      var layout = ev.target.closest('[data-visual-layout]');
-      if (layout) {
-        var selectedNode = state.selected && visible.byId[state.selected];
-        var anchor = selectedNode ? { x: selectedNode.px * state.view.k + state.view.x, y: selectedNode.py * state.view.k + state.view.y } : null;
-        state.layout = layout.getAttribute('data-visual-layout'); state.positions = Object.create(null); state.expanded = Object.create(null); state.displacements = Object.create(null); state.anchors = Object.create(null);
-        try { localStorage.setItem('ai-access.visual-view-layout', state.layout); } catch (e) {}
-        paint();
-        if (anchor && visible.byId[state.selected]) { var nextNode = visible.byId[state.selected]; state.view.x = anchor.x - nextNode.px * state.view.k; state.view.y = anchor.y - nextNode.py * state.view.k; transform(); } else fit();
-        return;
-      }
       var tool = ev.target.closest('[data-visual-zoom]');
       if (tool) { var action = tool.getAttribute('data-visual-zoom'); if (action === 'fit') fit(); else zoom(action === 'in' ? 1.2 : 1 / 1.2, wrap.clientWidth / 2, wrap.clientHeight / 2); }
     };
@@ -1057,8 +852,7 @@ function pageClientVisualEventsScript(): string {
       var target = ev.target.closest('g[role="button"]');
       if (target && (ev.key === 'Enter' || ev.key === ' ')) {
         ev.preventDefault();
-        if (target.hasAttribute('data-visual-run')) toggleRun(target.getAttribute('data-visual-run'));
-        else selectNode(target.getAttribute('data-visual-node'), true);
+        selectNode(target.getAttribute('data-visual-node'), true);
       }
     };
     paint();

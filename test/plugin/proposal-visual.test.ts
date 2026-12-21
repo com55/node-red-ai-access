@@ -67,7 +67,7 @@ function browserHelpers(
       '  boot();',
       `
     globalThis.ui = {
-      visualGraph, visualVisible, visualGroupBoxes, visualGroupMarkup, visualGroupFocusNode, visualChangedItems, visualItemKinds, visualListBadges, visualFocusTarget, visualToggleRun, visualNodeSvg, visualMarkup, visualTextWidth, visualIconEvent, visualIconUrls, renderCompactProposal, renderProposalCard,
+      visualGraph, visualVisible, visualGroupBoxes, visualGroupMarkup, visualGroupFocusNode, visualChangedItems, visualItemKinds, visualListBadges, visualFocusTarget, visualNodeSvg, visualMarkup, visualTextWidth, visualIconEvent, visualIconUrls, renderCompactProposal, renderProposalCard,
       mountProposalVisual, statusIcon, renderHumanDiff, renderVisualNodeDrawer, renderPropertyChange, renderConflictValues, visualDetailsEscape, getDiffMode, setDiffMode,
       setConflictValues: function (id, values) { proposalConflictValues[id] = values; },
       setHash: function (hash) { location.hash = hash; },
@@ -119,11 +119,6 @@ function chain(changed: number[], length = 9) {
 
 function viewState() {
   return {
-    layout: 'compact',
-    expanded: {},
-    positions: {},
-    displacements: {},
-    anchors: {},
     view: { x: 37, y: 29, k: 0.75 },
   };
 }
@@ -131,7 +126,7 @@ function viewState() {
 const centres = (visible: any) => visible.nodes.map((n: any) => [n.id, n.px, n.py]);
 
 describe('Visual View groups', () => {
-  it('draws styled boxes around members in Compact and Editor positions without a group band', () => {
+  it('draws styled boxes around members in Editor positions without a group band', () => {
     const ui = browserHelpers();
     const first = { id: 'a', type: 'inject', x: 100, y: 120, wires: [['b']] };
     const second = { id: 'b', type: 'function', x: 300, y: 120, wires: [], func: 'old' };
@@ -153,7 +148,7 @@ describe('Visual View groups', () => {
     );
     const compact = ui.visualVisible(graph, viewState());
     expect(compact.nodes.map((n: any) => n.type)).not.toContain('group');
-    expect(compact.nodes.map((n: any) => n.py)).toEqual([110, 110]);
+    expect(compact.nodes.map((n: any) => n.py)).toEqual([220, 220]);
     const box = ui.visualGroupBoxes(compact, graph.groups)[0];
     for (const node of compact.nodes) {
       expect(box.x - box.w / 2).toBeLessThan(node.px - node.w / 2);
@@ -645,10 +640,6 @@ describe('Visual View palette icons and editor sizing', () => {
     expect(ui.visualNodeSvg(a, state, true)).toContain(
       'transform="translate(' + -a.w / 2 + ',' + (-30 - a.h / 2) + ')"'
     );
-    const compact = ui.visualVisible(graph, viewState());
-    const left = compact.byId.a,
-      right = compact.byId.b;
-    expect(right.px - right.w / 2 - (left.px + left.w / 2)).toBe(65);
   });
 });
 
@@ -937,274 +928,6 @@ describe('Visual View live editor positions', () => {
       ['visual14_rewire_debug', 720, 210],
     ]);
   });
-
-  it('keeps a loop and the corresponding acyclic chain on one compact row', () => {
-    const ui = browserHelpers();
-    const positions = [false, true].map(loop => {
-      const nodes = [
-        { id: 'kick', name: 'Kick off', type: 'inject', x: 100, y: 100, wires: [['work']] },
-        { id: 'work', name: 'Do work', type: 'function', x: 250, y: 100, wires: [['switch']] },
-        {
-          id: 'switch',
-          name: 'Need another pass?',
-          type: 'switch',
-          x: 400,
-          y: 100,
-          wires: [['finished'], loop ? ['work'] : []],
-        },
-        { id: 'finished', name: 'Finished', type: 'debug', x: 550, y: 100, wires: [] },
-      ];
-      const graph = ui.visualGraph({ payload: { flow: { nodes } } }, { added: nodes });
-      const visible = ui.visualVisible(graph, viewState());
-      return ['kick', 'work', 'switch', 'finished'].map(id => [
-        visible.byId[id].px,
-        visible.byId[id].py,
-      ]);
-    });
-    expect(positions[1]).toEqual(positions[0]);
-    expect(positions[1]!.map(position => position[1])).toEqual([110, 110, 110, 110]);
-    for (let i = 1; i < positions[1]!.length; i++) {
-      expect(positions[1]![i]![0]).toBeGreaterThan(positions[1]![i - 1]![0]);
-    }
-  });
-
-  it('keeps a loop on one compact row when its sink is above the chain', () => {
-    const ui = browserHelpers();
-    const nodes = [
-      { id: 'kick', name: 'Kick off', type: 'inject', x: 160, y: 200, wires: [['work']] },
-      { id: 'work', name: 'Do work', type: 'function', x: 400, y: 200, wires: [['switch']] },
-      {
-        id: 'switch',
-        name: 'Need another pass?',
-        type: 'switch',
-        x: 640,
-        y: 200,
-        wires: [['finished'], ['work']],
-      },
-      { id: 'finished', name: 'Finished', type: 'debug', x: 900, y: 140, wires: [] },
-    ];
-    const graph = ui.visualGraph({ payload: { flow: { nodes } } }, { added: nodes });
-    const visible = ui.visualVisible(graph, viewState());
-    const positions = ['kick', 'work', 'switch', 'finished'].map(id => visible.byId[id]);
-    expect(positions.map(node => node.py)).toEqual([110, 110, 110, 110]);
-    for (let i = 1; i < positions.length; i++) {
-      expect(positions[i].px).toBeGreaterThan(positions[i - 1].px);
-    }
-  });
-
-  it('stacks disjoint chains in live vertical order without sharing rows', () => {
-    const ui = browserHelpers();
-    const nodes = [300, 100, 200].flatMap((y, chain) =>
-      Array.from({ length: 3 }, (_, i) => ({
-        id: `${chain}-${i}`,
-        type: 'function',
-        x: 100 + i * 150,
-        y,
-        wires: i < 2 ? [[`${chain}-${i + 1}`]] : [],
-      }))
-    );
-    const flow = { nodes };
-    const graph = ui.visualGraph({ payload: { flow } }, { added: nodes });
-    const visible = ui.visualVisible(graph, viewState());
-    const rows = [0, 1, 2].map(chain => [0, 1, 2].map(i => visible.byId[`${chain}-${i}`].py));
-    expect(rows).toEqual([
-      [280, 280, 280],
-      [110, 110, 110],
-      [195, 195, 195],
-    ]);
-    expect(new Set(rows.map(row => row[0])).size).toBe(3);
-  });
-
-  it('keeps linked link out and link in chains in separate compact bands', () => {
-    const ui = browserHelpers();
-    const nodes = [
-      { id: 'inject', type: 'inject', x: 100, y: 100, wires: [['before']] },
-      { id: 'before', type: 'function', x: 250, y: 100, wires: [['out']] },
-      { id: 'out', type: 'link out', x: 400, y: 100, wires: [], links: ['in'] },
-      { id: 'in', type: 'link in', x: 100, y: 200, wires: [['after']], links: ['out'] },
-      { id: 'after', type: 'function', x: 250, y: 200, wires: [['debug']] },
-      { id: 'debug', type: 'debug', x: 400, y: 200, wires: [] },
-    ];
-    const graph = ui.visualGraph({ payload: { flow: { nodes } } }, { added: nodes });
-    const visible = ui.visualVisible(graph, viewState());
-    for (const edges of [graph.edges, visible.edges]) {
-      expect(edges).not.toContainEqual(expect.objectContaining({ from: 'out', to: 'in' }));
-    }
-    const firstRows = ['inject', 'before', 'out'].map(id => visible.byId[id].py);
-    const secondRows = ['in', 'after', 'debug'].map(id => visible.byId[id].py);
-    expect(new Set(firstRows).size).toBe(1);
-    expect(new Set(secondRows).size).toBe(1);
-    expect(firstRows.every(row => !secondRows.includes(row))).toBe(true);
-  });
-
-  it('keeps the VR trigger, marker and debug together on their own row', () => {
-    const ui = browserHelpers();
-    const nodes = [
-      { id: 'vr1', name: 'VR · manual trigger', x: 100, y: 200, wires: [['vr2']] },
-      { id: 'vr2', name: 'VR · set marker', x: 250, y: 200, wires: [['vr3']] },
-      { id: 'vr3', name: 'VR · debug output', x: 400, y: 200, wires: [] },
-      { id: 'other1', name: 'Other', x: 100, y: 100, wires: [['other2']] },
-      { id: 'other2', name: 'Other debug', x: 400, y: 100, wires: [] },
-    ].map(n => ({ ...n, type: 'function' }));
-    const graph = ui.visualGraph({ payload: { flow: { nodes } } }, { added: nodes });
-    const visible = ui.visualVisible(graph, viewState());
-    const row = visible.byId.vr1.py;
-    expect(visible.byId.vr2.py).toBe(row);
-    expect(visible.byId.vr3.py).toBe(row);
-    expect(
-      visible.nodes
-        .filter((n: any) => n.py === row)
-        .map((n: any) => n.id)
-        .sort()
-    ).toEqual(['vr1', 'vr2', 'vr3']);
-  });
-
-  it('keeps merging HTTP branches in one band with the continuation on the spine', () => {
-    const ui = browserHelpers();
-    const nodes = [
-      ...[100, 160, 220].flatMap((y, i) => [
-        { id: `source${i}`, x: 100, y, wires: [[`branch${i}`]] },
-        { id: `branch${i}`, x: 250, y, wires: [['builder']] },
-      ]),
-      {
-        id: 'builder',
-        name: 'HTTP · shared response builder',
-        x: 400,
-        y: 100,
-        wires: [['response']],
-      },
-      { id: 'response', name: 'HTTP · response (HTML)', x: 550, y: 100, wires: [] },
-      { id: 'next', x: 100, y: 400, wires: [] },
-    ].map(n => ({ ...n, type: 'function' }));
-    const graph = ui.visualGraph({ payload: { flow: { nodes } } }, { added: nodes });
-    const visible = ui.visualVisible(graph, viewState());
-    const rows = [0, 1, 2].map(i => visible.byId[`source${i}`].py);
-    expect(rows).toEqual([110, 195, 280]);
-    rows.forEach((row, i) => expect(visible.byId[`branch${i}`].py).toBe(row));
-    expect(visible.byId.builder.py).toBe((rows[0]! + rows[2]!) / 2);
-    expect(visible.byId.response.py).toBe(visible.byId.builder.py);
-    const componentRows = nodes.filter(n => n.id !== 'next').map(n => visible.byId[n.id].py);
-    expect(Math.max(...componentRows)).toBeLessThan(visible.byId.next.py);
-    expect(visible.nodes.filter((n: any) => n.py < visible.byId.next.py)).toHaveLength(8);
-  });
-
-  it.each([2, 3, 5])('centres a %i-to-one merge and its continuation', count => {
-    const ui = browserHelpers();
-    const nodes = [
-      ...Array.from({ length: count }, (_, i) => [
-        { id: `source${i}`, x: 100, y: 100 + i * 60, wires: [[`branch${i}`]] },
-        { id: `branch${i}`, x: 250, y: 100 + i * 60, wires: [['merge']] },
-      ]).flat(),
-      { id: 'merge', x: 400, y: 100, wires: [['end']] },
-      { id: 'end', x: 550, y: 100, wires: [] },
-    ].map(n => ({ ...n, type: 'function' }));
-    const graph = ui.visualGraph({ payload: { flow: { nodes } } }, { added: nodes });
-    const visible = ui.visualVisible(graph, viewState());
-    const rows = Array.from({ length: count }, (_, i) => 110 + i * 85);
-    rows.forEach((y, i) => {
-      expect(visible.byId[`source${i}`].py).toBe(y);
-      expect(visible.byId[`branch${i}`].py).toBe(y);
-    });
-    expect(visible.byId.merge.py).toBe((rows[0]! + rows[count - 1]!) / 2);
-    expect(visible.byId.end.py).toBe(visible.byId.merge.py);
-  });
-
-  it('centres a fan-out and its upstream in port order', () => {
-    const ui = browserHelpers();
-    const nodes = [
-      { id: 'up', x: 100, y: 100, wires: [['split']] },
-      { id: 'split', x: 250, y: 100, wires: [['a'], ['b'], ['c']] },
-      { id: 'a', x: 400, y: 300, wires: [] },
-      { id: 'b', x: 400, y: 100, wires: [] },
-      { id: 'c', x: 400, y: 200, wires: [] },
-    ].map(n => ({ ...n, type: 'function' }));
-    const graph = ui.visualGraph({ payload: { flow: { nodes } } }, { added: nodes });
-    const visible = ui.visualVisible(graph, viewState());
-    expect(['a', 'b', 'c'].map(id => visible.byId[id].py)).toEqual([110, 195, 280]);
-    expect(visible.byId.split.py).toBe(195);
-    expect(visible.byId.up.py).toBe(195);
-  });
-
-  it('centres both ends of a diamond between its sides', () => {
-    const ui = browserHelpers();
-    const nodes = [
-      { id: 'split', x: 100, y: 100, wires: [['a', 'b']] },
-      { id: 'a', x: 250, y: 100, wires: [['sink']] },
-      { id: 'b', x: 250, y: 200, wires: [['sink']] },
-      { id: 'sink', x: 400, y: 100, wires: [] },
-    ].map(n => ({ ...n, type: 'function' }));
-    const graph = ui.visualGraph({ payload: { flow: { nodes } } }, { added: nodes });
-    const visible = ui.visualVisible(graph, viewState());
-    expect([visible.byId.a.py, visible.byId.b.py]).toEqual([110, 195]);
-    expect(visible.byId.split.py).toBe(152.5);
-    expect(visible.byId.sink.py).toBe(152.5);
-  });
-
-  it('keeps a nested diamond in a contiguous centred outer branch', () => {
-    const ui = browserHelpers();
-    const nodes = [
-      { id: 'outer', x: 100, y: 100, wires: [['inner', 'other']] },
-      { id: 'inner', x: 250, y: 100, wires: [['a', 'b']] },
-      { id: 'other', x: 250, y: 300, wires: [['end']] },
-      { id: 'a', x: 400, y: 100, wires: [['join']] },
-      { id: 'b', x: 400, y: 200, wires: [['join']] },
-      { id: 'join', x: 550, y: 100, wires: [['end']] },
-      { id: 'end', x: 700, y: 100, wires: [] },
-    ].map(n => ({ ...n, type: 'function' }));
-    const graph = ui.visualGraph({ payload: { flow: { nodes } } }, { added: nodes });
-    const visible = ui.visualVisible(graph, viewState());
-    const y = (id: string) => visible.byId[id].py;
-    expect([y('a'), y('b'), y('other')]).toEqual([110, 195, 280]);
-    expect(y('inner')).toBe((y('a') + y('b')) / 2);
-    expect(y('join')).toBe(y('inner'));
-    expect(y('outer')).toBe((y('a') + y('other')) / 2);
-    expect(y('end')).toBe(y('outer'));
-    for (const a of visible.nodes)
-      for (const b of visible.nodes) {
-        if (a.id !== b.id && a.px === b.px)
-          expect(Math.abs(a.py - b.py)).toBeGreaterThanOrEqual(85);
-      }
-  });
-
-  it('keeps compact ranks and lanes even when translation changes the editor ordering', () => {
-    const ui = browserHelpers(),
-      p = rewire();
-    // Translation moves the addition past the original debug in editor mode.
-    p.visualLiveFlow.nodes[1]!.x = 630;
-    const graph = ui.visualGraph(p, buildDiffSections(p.payload.flow, p.baseFlow));
-    const editor = centres(ui.visualVisible(graph, { ...viewState(), layout: 'editor' }));
-    expect(editor).toContainEqual(['visual14_rewire_debug', 920, 280]);
-    const compact = ui.visualVisible(graph, viewState());
-    expect(compact.byId.beta8_mcp_trial_inject.px).toBe(80);
-    const debugRows = [
-      compact.byId.beta8_mcp_trial_debug.py,
-      compact.byId.visual14_rewire_debug.py,
-    ];
-    expect(debugRows[0]).toBeLessThan(debugRows[1]);
-    expect(Math.abs(debugRows[0] - debugRows[1])).toBeGreaterThanOrEqual(85);
-    expect(compact.byId.beta8_mcp_trial_inject.py).toBe((debugRows[0] + debugRows[1]) / 2);
-    expect(compact.byId.beta8_mcp_trial_function.py).toBe(compact.byId.beta8_mcp_trial_inject.py);
-    expect(compact.byId.visual14_rewire_debug.px).toBe(compact.byId.beta8_mcp_trial_debug.px);
-    expect(compact.byId.beta8_mcp_trial_function.px).toBeGreaterThan(
-      compact.byId.beta8_mcp_trial_inject.px
-    );
-    expect(compact.byId.visual14_rewire_debug.px).toBeGreaterThan(
-      compact.byId.beta8_mcp_trial_function.px
-    );
-    expect(centres(compact)).not.toEqual(editor);
-  });
-
-  it('puts the original rewire target above a new target with a smaller proposed y', () => {
-    const ui = browserHelpers(),
-      p = rewire();
-    p.payload.flow.nodes.find(n => n.id === 'visual14_rewire_debug')!.y = 20;
-    const graph = ui.visualGraph(p, buildDiffSections(p.payload.flow, p.baseFlow));
-    const compact = ui.visualVisible(graph, viewState());
-    const original = compact.byId.beta8_mcp_trial_debug;
-    const added = compact.byId.visual14_rewire_debug;
-    expect(original.py).toBeLessThan(added.py);
-    expect(compact.byId.beta8_mcp_trial_function.py).toBe((original.py + added.py) / 2);
-  });
 });
 
 describe('Visual View focus geometry', () => {
@@ -1355,16 +1078,19 @@ describe('Node-RED link geometry', () => {
 describe('Visual View geometry', () => {
   const moveGeometry = runInNewContext(pageClientVisualGeometryScript() + '\nvisualMoveGeometry;');
 
-  it('limits move indicators to the selected moved node when enabled', () => {
+  it('shows move indicators for the selected node by default or all when enabled', () => {
     const showMove = runInNewContext(pageClientVisualGeometryScript() + '\nvisualShowMove;');
     const first = { id: 'first', moved: true };
     const second = { id: 'second', moved: true };
-    expect(showMove(first, { selectedMoveOnly: false })).toBe(true);
-    expect(showMove(second, { selectedMoveOnly: true, selected: 'first' })).toBe(false);
-    expect(showMove(first, { selectedMoveOnly: true, selected: 'first' })).toBe(true);
-    expect(showMove(first, { selectedMoveOnly: true, selected: '' })).toBe(false);
+    expect(showMove(first, { showAllOriginalPositions: true })).toBe(true);
+    expect(showMove(second, { showAllOriginalPositions: false, selected: 'first' })).toBe(false);
+    expect(showMove(first, { showAllOriginalPositions: false, selected: 'first' })).toBe(true);
+    expect(showMove(first, { showAllOriginalPositions: false, selected: '' })).toBe(false);
     expect(
-      showMove({ id: 'first', moved: false }, { selectedMoveOnly: true, selected: 'first' })
+      showMove(
+        { id: 'first', moved: false },
+        { showAllOriginalPositions: false, selected: 'first' }
+      )
     ).toBe(false);
   });
 
@@ -1455,93 +1181,6 @@ describe('Visual View geometry', () => {
     expect(arrow.end).toEqual({ x: 12, y: 0 });
     expect(arrow.shaftEnd).toEqual({ x: 0, y: 0 });
   });
-
-  it.each([3, 4, 5, 6])(
-    'anchors an odd centre or even group midpoint for %i nodes with unequal widths',
-    length => {
-      const context = {};
-      runInNewContext(pageClientVisualGeometryScript(), context);
-      const widths = Array.from({ length }, (_, i) => 100 + i * 20);
-      const positions = runInNewContext(
-        `visualRunGeometry(${JSON.stringify(widths)}, 431, 'middle', 65)`,
-        context
-      );
-      const anchor =
-        length % 2
-          ? positions[(length - 1) / 2]
-          : (positions[0] - widths[0]! / 2 + positions[length - 1] + widths[length - 1]! / 2) / 2;
-      expect(anchor).toBe(431);
-    }
-  );
-
-  it.each([
-    { edits: [8], mode: 'leading' },
-    { edits: [0], mode: 'trailing' },
-    { edits: [0, 8], mode: 'middle' },
-    { edits: [0, 7], mode: 'middle' },
-  ])('expands $mode at the old pill screen position and collapses exactly', ({ edits, mode }) => {
-    const ui = browserHelpers(),
-      { p, diff } = chain(edits, edits.includes(7) ? 8 : 9);
-    const graph = ui.visualGraph(p, diff),
-      state = viewState();
-    const visible = ui.visualVisible(graph, state),
-      original = centres(visible);
-    const run = graph.runs[0],
-      pill = visible.byId[run.id];
-    const anchor = { x: pill.px, y: pill.py },
-      view = { ...state.view };
-    ui.visualToggleRun(graph, state, visible, run.id);
-    const expanded = ui.visualVisible(graph, state);
-    const nodes = run.ids.map((id: string) => expanded.byId[id]);
-    const fixed =
-      mode === 'leading'
-        ? nodes.at(-1).px
-        : mode === 'trailing'
-          ? nodes[0].px
-          : nodes.length % 2
-            ? nodes[(nodes.length - 1) / 2].px
-            : (nodes[0].px - nodes[0].w / 2 + nodes.at(-1).px + nodes.at(-1).w / 2) / 2;
-    expect(fixed * state.view.k + state.view.x).toBe(anchor.x * view.k + view.x);
-    expect(state.view).toEqual(view);
-    expect(state.anchors[run.id].x).toBe(anchor.x);
-    if (mode === 'middle') {
-      const beforeLeft = original.find((n: any) => n[0] === 'n0')![1];
-      const beforeRight = original.find(
-        (n: any) => n[0] === 'n' + (p.payload.flow.nodes.length - 1)
-      )![1];
-      expect(beforeLeft - expanded.byId.n0.px).toBe(
-        expanded.byId['n' + (p.payload.flow.nodes.length - 1)].px - beforeRight
-      );
-    }
-    ui.visualToggleRun(graph, state, expanded, run.id);
-    expect(centres(ui.visualVisible(graph, state))).toEqual(original);
-    expect(state.view).toEqual(view);
-    // Repeat expansion after pan and zoom, preserving the same fixed point.
-    state.view = { x: -200, y: 80, k: 1.7 };
-    ui.visualToggleRun(graph, state, ui.visualVisible(graph, state), run.id);
-    ui.visualToggleRun(graph, state, ui.visualVisible(graph, state), run.id);
-    expect(centres(ui.visualVisible(graph, state))).toEqual(original);
-    expect(state.view).toEqual({ x: -200, y: 80, k: 1.7 });
-  });
-
-  it.each([false, true])(
-    'round trips multiple middle runs, including collapse out of order (%s)',
-    reverse => {
-      const ui = browserHelpers(),
-        { p, diff } = chain([0, 4, 8]);
-      const graph = ui.visualGraph(p, diff),
-        state = viewState();
-      const original = centres(ui.visualVisible(graph, state));
-      graph.runs.forEach((run: any) =>
-        ui.visualToggleRun(graph, state, ui.visualVisible(graph, state), run.id)
-      );
-      const order = reverse ? [...graph.runs].reverse() : graph.runs;
-      order.forEach((run: any) =>
-        ui.visualToggleRun(graph, state, ui.visualVisible(graph, state), run.id)
-      );
-      expect(centres(ui.visualVisible(graph, state))).toEqual(original);
-    }
-  );
 
   it('treats movement over four pixels as a drag', () => {
     const context = {};
@@ -2658,7 +2297,7 @@ describe('Moved classification and review', () => {
       '.visual-zoom': {},
       '.visual-list-count': {},
       '.visual-node-list': rows,
-      '[data-visual-selected-move]': { checked: false },
+      '[data-visual-show-all-original]': { checked: false },
     };
     const host = {
       innerHTML: '',
@@ -2695,6 +2334,10 @@ describe('Moved classification and review', () => {
           closest: (query: string) => (query === selector ? { getAttribute: () => attr } : null),
         },
       });
+    const hostToggle = (checked: boolean) =>
+      host.onclick({
+        target: { checked, matches: (s: string) => s === '[data-visual-show-all-original]' },
+      });
     const view = () => {
       const transform = viewport.setAttribute.mock.calls.at(-1)![1];
       const [, x, y, k] = transform.match(/translate\(([^,]+),([^)]+)\) scale\(([^)]+)\)/)!;
@@ -2729,6 +2372,7 @@ describe('Moved classification and review', () => {
       host,
       showAll,
       click,
+      hostToggle,
       view,
       screenPosition,
       pan,
@@ -2736,23 +2380,33 @@ describe('Moved classification and review', () => {
     };
   }
 
-  it('centres a Changed-nodes row selection at the current zoom and opens its drawer', () => {
+  function expectMoveFramed(
+    view: { x: number; y: number; k: number },
+    old = { x: 100, y: 120 },
+    next = { x: 300, y: 240 }
+  ) {
+    for (const point of [old, next]) {
+      expect(point.x * view.k + view.x - 50 * view.k).toBeGreaterThanOrEqual(0);
+      expect(point.x * view.k + view.x + 50 * view.k).toBeLessThanOrEqual(600);
+      expect(point.y * view.k + view.y - 15 * view.k).toBeGreaterThanOrEqual(0);
+      expect(point.y * view.k + view.y + 15 * view.k).toBeLessThanOrEqual(350);
+    }
+  }
+
+  it('frames both positions on selection and opens its drawer', () => {
     const { click, pan, view, screenPosition, rows, viewport, diffHost } = mount();
-    click('[data-visual-layout]', 'editor');
     pan(900, -600);
     const before = view();
     click('[data-visual-node]', 'move');
     expect(view()).not.toEqual(before);
-    expect(view().k).toBe(before.k);
-    expect(screenPosition().x).toBeCloseTo(300);
-    expect(screenPosition().y).toBeCloseTo(175);
+    expectMoveFramed(view());
     expect(rows.innerHTML).toContain('moved selected');
     expect(viewport.innerHTML).toContain('selection-glow');
     expect(diffHost.innerHTML).toContain('MOVED NODE');
   });
 
   it('selects and centers a closed proposal node from its snapshot control', () => {
-    const { p, showAll, diffHost, rows, pan, screenPosition } = mount();
+    const { p, showAll, diffHost, rows, pan, view } = mount();
     p.status = 'approved';
     showAll.onclick();
     expect(diffHost.innerHTML).toContain('data-snapshot-focus="move"');
@@ -2764,13 +2418,12 @@ describe('Moved classification and review', () => {
       },
     });
     expect(rows.innerHTML).toContain('moved selected');
-    expect(screenPosition().x).toBeCloseTo(300);
-    expect(screenPosition().y).toBeCloseTo(175);
+    expectMoveFramed(view());
     expect(diffHost.innerHTML).toContain('Focus in snapshot');
   });
 
   it('keeps a comfortably visible canvas selection in place and opens its drawer', () => {
-    const { click, view, diffHost, viewport } = mount({ func: 'return null;' });
+    const { click, view, diffHost, viewport } = mount({ x: 100, y: 120, func: 'return null;' });
     const before = view();
     click('[data-visual-node]', 'move');
     expect(view()).toEqual(before);
@@ -2789,22 +2442,44 @@ describe('Moved classification and review', () => {
       target: { closest: () => ({ hasAttribute: () => false, getAttribute: () => 'move' }) },
     });
     expect(preventDefault).toHaveBeenCalledOnce();
-    expect(view().k).toBe(before.k);
-    expect(screenPosition().x).toBeCloseTo(300);
-    expect(screenPosition().y).toBeCloseTo(175);
+    expect(view()).not.toEqual(before);
+    expectMoveFramed(view());
     expect(diffHost.innerHTML).toContain('MOVED NODE');
   });
 
-  it('holds the selected node still when switching layout modes', () => {
-    const { click, pan, screenPosition } = mount();
-    pan(900, -600);
+  it('shows only the selected move by default, and all moves when enabled', () => {
+    const { viewport, click, hostToggle, view } = mount(
+      { x: 920, y: 250, wires: [['second']] },
+      false,
+      true
+    );
+    expect(viewport.innerHTML).not.toContain('move-ghost');
+    expect(viewport.innerHTML).not.toContain('class="move-arrow"');
     click('[data-visual-node]', 'move');
-    const before = screenPosition();
-    for (const layout of ['editor', 'compact']) {
-      click('[data-visual-layout]', layout);
-      expect(screenPosition().x).toBeCloseTo(before.x);
-      expect(screenPosition().y).toBeCloseTo(before.y);
-    }
+    expect(viewport.innerHTML.match(/move-ghost/g)).toHaveLength(1);
+    expectMoveFramed(view(), { x: 100, y: 120 }, { x: 920, y: 250 });
+    hostToggle(true);
+    expect(viewport.innerHTML.match(/move-ghost/g)).toHaveLength(2);
+    expect(viewport.innerHTML.match(/class="move-arrow"/g)).toHaveLength(2);
+    hostToggle(false);
+    expect(viewport.innerHTML.match(/move-ghost/g)).toHaveLength(1);
+  });
+
+  it('fits the original positions that are currently visible', () => {
+    const { click, hostToggle, view, showAll } = mount({ x: 920, y: 250 }, false, true);
+    click('[data-visual-zoom]', 'fit');
+    const noGhosts = view();
+    click('[data-visual-node]', 'move');
+    click('[data-visual-zoom]', 'fit');
+    const selectedGhost = view();
+    expect(selectedGhost.k).toBeLessThan(noGhosts.k);
+    expectMoveFramed(selectedGhost, { x: 100, y: 120 }, { x: 920, y: 250 });
+    showAll.onclick();
+    hostToggle(true);
+    click('[data-visual-zoom]', 'fit');
+    const allGhosts = view();
+    expect(allGhosts.k).toBeLessThan(noGhosts.k);
+    expect(view().x + 100 * view().k).toBeGreaterThan(0);
   });
 
   it('preserves pan when refreshing the selected drawer diff mode', () => {
@@ -2852,7 +2527,7 @@ describe('Moved classification and review', () => {
   ])('paints a $name move with the correct arrow visibility', ({ patch, shown }) => {
     const { viewport, host, click } = mount(patch);
     expect(viewport.innerHTML).not.toContain('class="move-arrow"');
-    click('[data-visual-layout]', 'editor');
+    click('[data-visual-node]', 'move');
     const html = viewport.innerHTML;
     expect(html).toContain('move-ghost');
     expect(html.includes('class="move-arrow"')).toBe(shown);
@@ -2868,9 +2543,9 @@ describe('Moved classification and review', () => {
   });
 
   it.each([false, true])('lands outside the painted body with selected=%s', selected => {
-    const { viewport, click } = mount({ x: 600, y: 120 });
-    click('[data-visual-layout]', 'editor');
+    const { viewport, click, hostToggle } = mount({ x: 600, y: 120 });
     if (selected) click('[data-visual-node]', 'move');
+    else hostToggle(true);
     const html = viewport.innerHTML;
     const tip = /class="move-arrowhead" d="M([^ ]+) ([^L]+)L/.exec(html)!;
     const body = /<rect class="node-body"[^>]*>/.exec(html)![0];
@@ -2882,59 +2557,55 @@ describe('Moved classification and review', () => {
     expect(html.includes('class="selection-glow"')).toBe(selected);
   });
 
-  it.each(['editor', 'compact'])(
-    'marks only removed wires at the path midpoint in %s layout',
-    layout => {
-      const { ui, viewport, click } = mount();
-      const source = {
-        id: 'source',
-        type: 'function',
-        name: 'Create test message [3/3]',
-        x: 450,
-        y: 190,
-        wires: [['target']],
-      };
-      const target = {
-        id: 'target',
-        type: 'debug',
-        name: 'Visual multi · main output',
-        x: 180,
-        y: 80,
-        wires: [],
-      };
-      const added = { id: 'added', type: 'debug', name: 'New debug', x: 750, y: 190, wires: [] };
-      const before = { nodes: [source, target] };
-      const after = { nodes: [{ ...source, wires: [['added']] }, target, added] };
-      const p = { id: 'p', baseFlow: before, visualLiveFlow: before, payload: { flow: after } };
-      const sections = buildDiffSections(after, before);
-      ui.mountProposalVisual(p, { ...sections, rebase: { state: 'clean' }, vsCurrent: sections });
-      click('[data-visual-layout]', layout);
-      const html = viewport.innerHTML;
-      const removed =
-        /<path d="([^"]+)" fill="none" stroke="#c65353" stroke-width="3" stroke-dasharray="7,5"\/>/.exec(
-          html
-        );
-      expect(removed).not.toBeNull();
-      expect(html).toContain('stroke="#2a9d4a" stroke-width="3"');
-      expect(html.match(/class="visual-removed-wire-mark"/g)).toHaveLength(1);
-      const mark =
-        /<g class="visual-removed-wire-mark" pointer-events="none" transform="translate\(([^,]+),([^)]+)\)"><circle r="8" fill="#fff"\/><path d="M-4 -4 L4 4 M4 -4 L-4 4" fill="none" stroke="#c65353" stroke-width="2\.5"\/><\/g>/.exec(
-          html
-        );
-      expect(mark).not.toBeNull();
-      const midpoint = runInNewContext(
-        pageClientVisualGeometryScript() + '\nvisualLinkPathMidpoint;'
-      )(removed![1]);
-      expect(Number(mark![1])).toBe(midpoint.x);
-      expect(Number(mark![2])).toBe(midpoint.y);
-      expect(html.indexOf(mark![0])).toBeGreaterThan(html.indexOf(removed![0]));
-      expect(html.indexOf(mark![0])).toBeLessThan(html.indexOf('class="visual-node'));
-    }
-  );
+  it('marks only removed wires at the path midpoint', () => {
+    const { ui, viewport, click } = mount();
+    const source = {
+      id: 'source',
+      type: 'function',
+      name: 'Create test message [3/3]',
+      x: 450,
+      y: 190,
+      wires: [['target']],
+    };
+    const target = {
+      id: 'target',
+      type: 'debug',
+      name: 'Visual multi · main output',
+      x: 180,
+      y: 80,
+      wires: [],
+    };
+    const added = { id: 'added', type: 'debug', name: 'New debug', x: 750, y: 190, wires: [] };
+    const before = { nodes: [source, target] };
+    const after = { nodes: [{ ...source, wires: [['added']] }, target, added] };
+    const p = { id: 'p', baseFlow: before, visualLiveFlow: before, payload: { flow: after } };
+    const sections = buildDiffSections(after, before);
+    ui.mountProposalVisual(p, { ...sections, rebase: { state: 'clean' }, vsCurrent: sections });
+    const html = viewport.innerHTML;
+    const removed =
+      /<path d="([^"]+)" fill="none" stroke="#c65353" stroke-width="3" stroke-dasharray="7,5"\/>/.exec(
+        html
+      );
+    expect(removed).not.toBeNull();
+    expect(html).toContain('stroke="#2a9d4a" stroke-width="3"');
+    expect(html.match(/class="visual-removed-wire-mark"/g)).toHaveLength(1);
+    const mark =
+      /<g class="visual-removed-wire-mark" pointer-events="none" transform="translate\(([^,]+),([^)]+)\)"><circle r="8" fill="#fff"\/><path d="M-4 -4 L4 4 M4 -4 L-4 4" fill="none" stroke="#c65353" stroke-width="2\.5"\/><\/g>/.exec(
+        html
+      );
+    expect(mark).not.toBeNull();
+    const midpoint = runInNewContext(
+      pageClientVisualGeometryScript() + '\nvisualLinkPathMidpoint;'
+    )(removed![1]);
+    expect(Number(mark![1])).toBe(midpoint.x);
+    expect(Number(mark![2])).toBe(midpoint.y);
+    expect(html.indexOf(mark![0])).toBeGreaterThan(html.indexOf(removed![0]));
+    expect(html.indexOf(mark![0])).toBeLessThan(html.indexOf('class="visual-node'));
+  });
 
   it('paints every ghost before every arrow, then wires and live nodes', () => {
-    const { viewport, click } = mount({ wires: [['second']] }, false, true);
-    click('[data-visual-layout]', 'editor');
+    const { viewport, hostToggle } = mount({ wires: [['second']] }, false, true);
+    hostToggle(true);
     const html = viewport.innerHTML;
     expect(html.match(/class="move-arrow"/g)).toHaveLength(2);
     expect(html.match(/move-ghost/g)).toHaveLength(2);
@@ -3035,7 +2706,7 @@ describe('Moved classification and review', () => {
         property ? { func: 'return null;' } : {},
         true
       );
-      click('[data-visual-layout]', 'editor');
+      click('[data-visual-node]', 'move');
       const kind = 'conflict';
       expect(ui.visualGraph(p, diff).byId.move).toMatchObject({ kind, moved: true });
       expect(viewport.innerHTML).toContain('move-ghost');
@@ -3130,9 +2801,10 @@ describe('Visual View snapshot navigation', () => {
   it('lays out the moved-node switch as a labeled horizontal row', () => {
     const ui = browserHelpers();
     const html = ui.visualMarkup({ id: 'p' }, { summary: {} });
-    expect(html).toContain('Only show selected move');
+    expect(html).toContain('Show all original positions');
+    expect(html).not.toContain('data-visual-layout');
     expect(html).toContain(
-      'Show old and new positions only for the selected moved node, hiding other moved nodes&#39; position markers'
+      'Show original positions and move arrows for all moved nodes, not only the selected node'
     );
     expect(html).not.toContain('Selected node positions only');
     expect(pageStyles()).toMatch(
@@ -3618,5 +3290,68 @@ describe('Visual View node drawer', () => {
     expect(html).toContain('function · n&lt;script&gt;');
     if (kind === 'moved') expect(html).toContain('(1, 2) → (3, 4)');
     else expect(html).toContain('This node will be ' + (kind === 'added' ? 'added.' : 'deleted.'));
+  });
+});
+
+describe('Visual View regression fixes', () => {
+  it.each(['pending', 'rejected', 'approved'])(
+    'shows proposal moves and ghosts for %s snapshots',
+    status => {
+      const ui = browserHelpers();
+      const old = { id: 'old', type: 'function', x: 100, y: 100, wires: [['new']] };
+      const baseFlow = { nodes: [old] };
+      const flow = {
+        nodes: [
+          { ...old, x: 400, y: 200 },
+          { id: 'new', type: 'debug', x: 600, y: 200 },
+        ],
+      };
+      const p = {
+        status,
+        baseFlow,
+        payload: { flow },
+        visualLiveFlow: baseFlow,
+        closedFlow: status === 'approved' ? flow : baseFlow,
+      };
+      const graph = ui.visualGraph(p, buildDiffSections(flow, baseFlow));
+      const visible = ui.visualVisible(graph, { ...viewState(), layout: 'editor' });
+      expect(visible.byId.old).toMatchObject({
+        px: 400,
+        py: 200,
+        old: { x: 100, y: 100 },
+        moved: true,
+      });
+      expect(visible.byId.new.px - visible.byId.old.px).toBeGreaterThanOrEqual(
+        (visible.byId.new.w + visible.byId.old.w) / 2
+      );
+      expect(ui.visualNodeSvg(visible.byId.old, viewState(), true)).toContain(
+        `translate(${100 - visible.byId.old.w / 2},85)`
+      );
+      const moveGeometry = runInNewContext(
+        pageClientVisualGeometryScript() + '\nvisualMoveGeometry;'
+      );
+      expect(
+        moveGeometry(
+          visible.byId.old.old,
+          { x: visible.byId.old.px, y: visible.byId.old.py },
+          visible.byId.old.w,
+          visible.byId.old.h
+        )
+      ).toBeTruthy();
+    }
+  );
+
+  it('accepts safe node colour metadata and rejects attribute injection', () => {
+    const ui = browserHelpers();
+    const flow = { nodes: [{ id: 'exec', type: 'exec', x: 100, y: 100 }] };
+    const color = () =>
+      ui.visualGraph({ payload: { flow } }, { added: flow.nodes }).byId.exec.color;
+    expect(color()).toBe('lightsalmon');
+    ui.setTypeMetadata('exec', { color: 'lightsalmon' });
+    expect(color()).toBe('lightsalmon');
+    for (const unsafe of ['red;fill:url(x)', '"><script>', 'url(x)', 'red\\blue']) {
+      ui.setTypeMetadata('exec', { color: unsafe });
+      expect(color()).toBe('lightsalmon');
+    }
   });
 });
